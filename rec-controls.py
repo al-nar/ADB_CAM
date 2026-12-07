@@ -2209,12 +2209,20 @@ class ControlPanel:
             else f"{normalized_remote_dir}/{local_path.name}"
         )
         try:
+            self.run_adb(
+                serial,
+                "shell",
+                f"mkdir -p {shlex.quote(normalized_remote_dir)} && "
+                f"test -d {shlex.quote(normalized_remote_dir)}",
+                timeout=15,
+            )
             self.run_transfer(
                 serial, "push", str(local_path), remote_target, timeout=900
             )
             self.run_adb(
                 serial,
                 "shell",
+                f"test -d {shlex.quote(normalized_remote_dir)} && "
                 f"test -e {shlex.quote(remote_target)}",
                 timeout=15,
             )
