@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SOURCE_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+BIN_DIR="$HOME/.local/bin"
+DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/cam-rec"
+
+if [[ "$(uname -s)" != Linux ]]; then
+    printf 'CAM_REC currently supports Linux only.\n' >&2
+    exit 1
+fi
+
+missing=()
+for command in ffmpeg python3 xrandr; do
+    if ! command -v "$command" >/dev/null 2>&1; then
+        if [[ "$command" == xrandr ]] && command -v xdpyinfo >/dev/null 2>&1; then
+            continue
+        fi
+        missing+=("$command")
+    fi
+done
+if command -v python3 >/dev/null 2>&1 && ! python3 -c 'import tkinter' >/dev/null 2>&1; then
+    missing+=("Python Tkinter")
+fi
+if command -v ffmpeg >/dev/null 2>&1; then
+    ffmpeg_formats=$(ffmpeg -hide_banner -formats 2>&1 || true)
+    ffmpeg_encoders=$(ffmpeg -hide_banner -encoders 2>&1 || true)
+    if [[ ! "$ffmpeg_formats" =~ [[:space:]]x11grab[[:space:]] ]]; then
+        missing+=("FFmpeg x11grab support")
+    fi
+    if [[ ! "$ffmpeg_encoders" =~ [[:space:]]libx264[[:space:]] ]]; then
+        missing+=("FFmpeg libx264 encoder")
+    fi
+fi
+if (( ${#missing[@]} > 0 )); then
+    printf 'Missing required dependencies: %s\n' "${missing[*]}" >&2
+    printf 'Install FFmpeg, Python 3 with Tkinter, and xrandr (or xdpyinfo), then rerun this installer.\n' >&2
+    printf 'Common package names: Debian/Ubuntu: ffmpeg python3-tk x11-xserver-utils; Fedora: ffmpeg python3-tkinter xrandr; Arch: ffmpeg tk xorg-xrandr.\n' >&2
+    exit 1
+fi
+
+if [[ "${XDG_SESSION_TYPE:-}" == wayland ]]; then
+    printf 'Warning: recording requires an X11 desktop session; the current session is Wayland.\n' >&2
+fi
+
+commands=(
+    "record-toggle:record-toggle.sh"
+    "record-toggleclear:record-toggleclear.sh"
+)
+files=(
+    record-toggle.sh
+    record-toggleclear.sh
+    rec-bar.py
+    rec-panel.py
+    rec-ui.py
+    rec-dialog.py
+)
+
+for entry in "${commands[@]}"; do
+    name=${entry%%:*}
+    source=${entry#*:}
+    link="$BIN_DIR/$name"
+    if [[ -e "$link" || -L "$link" ]]; then
+        if [[ ! -L "$link" ]] || [[ "$(readlink -f -- "$link" 2>/dev/null || true)" != "$DATA_DIR/$source" ]]; then
+            printf 'Refusing to replace existing command: %s\n' "$link" >&2
+            exit 1
+        fi
+    fi
+done
+
+install -d -m 755 "$BIN_DIR" "$DATA_DIR"
+for file in "${files[@]}"; do
+    install -m 755 "$SOURCE_DIR/$file" "$DATA_DIR/$file"
+done
+
+for entry in "${commands[@]}"; do
+    name=${entry%%:*}
+    source=${entry#*:}
+    ln -sfn "$DATA_DIR/$source" "$BIN_DIR/$name"
+done
+
+printf 'Installed commands in %s\n' "$BIN_DIR"
+if [[ ":${PATH:-}:" != *":$BIN_DIR:"* ]]; then
+    printf 'Add this to your shell startup file, then open a new terminal:\n'
+    printf '  export PATH="%s:$PATH"\n' "$BIN_DIR"
+fi
+printf 'Start recording with: record-toggle start\n'
