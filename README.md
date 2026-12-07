@@ -100,15 +100,23 @@ you click it. Available keys include Home (3), Back (4), Up (19), Down (20),
 Power/lock (26), L (40), Menu (82), Notifications (83), Enter (66), volume
 buttons, and other navigation keys. Scroll buttons send one visible swipe.
 Power asks for confirmation because it can lock or wake the screen.
+If the phone is locked, unlock it directly on the phone with its normal
+PIN/password or biometrics, then press **Refresh phones**. The **Wake screen
+(unlock on phone)** button can wake a sleeping display but does not bypass its
+lock. CAM_REC does not ask for or send lock-screen credentials.
 
 Phone actions include scrolling, pulling or sending files, installing a
 selected local APK, opening apps, force-stopping or uninstalling apps, taking a
 screenshot, and recording the phone screen (up to 180 seconds). Open,
-force-stop, and uninstall use a searchable list of installed user apps and
-display friendly names rather than package IDs; names are inferred from Android
-package identifiers, so some may be approximate. APK installation uses a local
-file picker and shows the app label when the optional `aapt` utility is
-installed.
+force-stop, and uninstall use searchable app lists with friendly names rather
+than package IDs. Open app includes system/preinstalled apps as well as
+user-installed apps, and lists only apps Android reports as having a launcher
+screen. It starts the selected launcher activity directly, avoiding background
+services and packages that cannot be opened as apps.
+Force-stop and uninstall remain limited to user-installed apps. App names are
+inferred from Android package identifiers, so some may be approximate. APK
+installation uses a local file picker and shows the app label when the optional
+`aapt` utility is installed.
 
 Other actions open Settings or a URL/file, lock or wake the screen, adjust
 brightness, rotate the display, type text into the focused phone field, send PC

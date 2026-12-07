@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import time
 import tkinter as tk
+from dataclasses import dataclass
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 from urllib.parse import quote, urlparse
@@ -42,13 +43,40 @@ PHONE_KEYS = (
 )
 
 APP_LABEL_OVERRIDES = {
+    "com.android.calculator2": "Calculator",
+    "com.android.camera2": "Camera",
     "com.android.chrome": "Chrome",
+    "com.android.contacts": "Contacts",
+    "com.android.deskclock": "Clock",
+    "com.android.dialer": "Phone",
+    "com.android.documentsui": "Files",
+    "com.android.launcher3": "Home",
+    "com.android.mms": "Messages",
+    "com.android.messaging": "Messages",
     "com.android.settings": "Settings",
+    "com.android.systemui": "System UI",
+    "com.sh.smart.caller": "Phone",
+    "com.google.android.apps.messaging": "Messages",
     "com.android.vending": "Google Play Store",
+    "com.google.android.apps.nbu.files": "Files",
+    "com.google.android.apps.contacts": "Contacts",
+    "com.google.android.apps.dialer": "Phone",
     "com.google.android.apps.maps": "Google Maps",
     "com.google.android.apps.photos": "Google Photos",
+    "com.google.android.apps.photosgo": "Gallery",
+    "com.google.android.apps.docs": "Google Drive",
+    "com.google.android.apps.calendar": "Google Calendar",
+    "com.google.android.apps.tachyon": "Google Meet",
+    "com.google.android.documentsui": "Files",
     "com.google.android.gm": "Gmail",
     "com.google.android.youtube": "YouTube",
+    "com.google.android.googlequicksearchbox": "Google",
+    "com.google.android.inputmethod.latin": "Gboard",
+    "com.transsion.camera": "Camera",
+    "com.transsion.calculator": "Calculator",
+    "com.transsion.deskclock": "Clock",
+    "com.transsion.notebook": "Notes",
+    "com.transsion.soundrecorder": "Sound Recorder",
     "com.instagram.android": "Instagram",
     "com.facebook.katana": "Facebook",
     "com.facebook.orca": "Messenger",
@@ -56,6 +84,14 @@ APP_LABEL_OVERRIDES = {
     "com.spotify.music": "Spotify",
     "com.microsoft.teams": "Microsoft Teams",
 }
+
+
+@dataclass(frozen=True)
+class AppChoice:
+    label: str
+    package: str
+    component: str | None = None
+
 
 ROWS = (
     ("Start recording", ("start",), "Begin screen recording", "Ctrl+Shift+R"),
@@ -148,6 +184,17 @@ class ControlPanel:
             phone, text="Checking for authorized phones...", anchor="w"
         )
         self.device_status.pack(side="left", padx=4, pady=6)
+        tk.Label(
+            phone,
+            text=(
+                "If the phone is locked, unlock it on the phone with its normal "
+                "PIN, password, or biometrics, then refresh. Never enter the "
+                "lock credential here."
+            ),
+            anchor="w",
+            justify="left",
+            wraplength=680,
+        ).pack(fill="x", padx=10, pady=(0, 8))
 
         phone_tabs = ttk.Notebook(self.content)
         phone_tabs.pack(fill="both", expand=True, padx=16, pady=(0, 8))
@@ -228,7 +275,7 @@ class ControlPanel:
             (
                 ("Open Android Settings", self.open_settings),
                 ("Lock phone", self.lock_screen),
-                ("Wake phone", self.wake_screen),
+                ("Wake screen (unlock on phone)", self.wake_screen),
                 ("Brightness up", lambda: self.adjust_brightness(25)),
                 ("Brightness down", lambda: self.adjust_brightness(-25)),
                 ("Toggle portrait / landscape", self.rotate_display),
@@ -584,8 +631,11 @@ class ControlPanel:
         name = re.sub(r"[_-]+", " ", name).strip()
         return name.title() or package
 
-    def list_user_apps(self, serial):
-        result = self.run_adb(serial, "shell", "pm", "list", "packages", "-3")
+    def list_apps(self, serial, include_system=False):
+        arguments = ("shell", "pm", "list", "packages")
+        if not include_system:
+            arguments += ("-3",)
+        result = self.run_adb(serial, *arguments)
         packages = sorted(
             {
                 line[len("package:") :].strip()
@@ -594,32 +644,108 @@ class ControlPanel:
             },
             key=str.casefold,
         )
-        apps = [(self.friendly_app_name(package), package) for package in packages]
+        user_packages = set(packages)
+        if include_system:
+            user_result = self.run_adb(
+                serial, "shell", "pm", "list", "packages", "-3"
+            )
+            user_packages = {
+                line[len("package:") :].strip()
+                for line in user_result.stdout.splitlines()
+                if line.strip().startswith("package:")
+            }
+
+        apps = [
+            AppChoice(
+                self.friendly_app_name(package)
+                + (" (system)" if include_system and package not in user_packages else ""),
+                package,
+            )
+            for package in packages
+        ]
         labels = {}
         for app in apps:
-            label = app[0]
+            label = app.label
             labels[label.casefold()] = labels.get(label.casefold(), 0) + 1
         label_numbers = {}
         unique_apps = []
-        for label, package in apps:
+        for app in apps:
+            label = app.label
             if labels[label.casefold()] > 1:
                 label_numbers[label.casefold()] = label_numbers.get(label.casefold(), 0) + 1
                 label = f"{label} ({label_numbers[label.casefold()]})"
-            unique_apps.append((label, package))
+            unique_apps.append(AppChoice(label, app.package))
         return sorted(
             unique_apps,
-            key=lambda app: (app[0].casefold(), app[1].casefold()),
+            key=lambda app: (app.label.casefold(), app.package.casefold()),
         )
 
-    def choose_app(self, serial, title):
+    def list_launchable_apps(self, serial):
+        result = self.run_adb(
+            serial,
+            "shell",
+            "cmd",
+            "package",
+            "query-activities",
+            "--brief",
+            "--components",
+            "-a",
+            "android.intent.action.MAIN",
+            "-c",
+            "android.intent.category.LAUNCHER",
+            timeout=30,
+        )
+        user_result = self.run_adb(
+            serial, "shell", "pm", "list", "packages", "-3", timeout=15
+        )
+        user_packages = {
+            line[len("package:") :].strip()
+            for line in user_result.stdout.splitlines()
+            if line.strip().startswith("package:")
+        }
+        components = {}
+        for line in result.stdout.splitlines():
+            component = line.strip()
+            match = re.fullmatch(r"([A-Za-z0-9_.]+)/([A-Za-z0-9_.$]+)", component)
+            if match:
+                package = match.group(1)
+                components.setdefault(package, component)
+        apps = [
+            AppChoice(
+                self.friendly_app_name(package)
+                + (" (system)" if package not in user_packages else ""),
+                package,
+                component,
+            )
+            for package, component in components.items()
+        ]
+        return sorted(
+            apps,
+            key=lambda app: (app.label.casefold(), app.package.casefold()),
+        )
+
+    def list_user_apps(self, serial):
+        return self.list_apps(serial)
+
+    def choose_app(self, serial, title, include_system=False, launchable_only=False):
         try:
-            apps = self.list_user_apps(serial)
+            apps = (
+                self.list_launchable_apps(serial)
+                if launchable_only
+                else self.list_apps(serial, include_system=include_system)
+            )
         except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
             self.report_phone_error("List apps", error)
             return None
         if not apps:
             self.phone_action_status.configure(
-                text="No user-installed apps were found on this phone."
+                text=(
+                    "No apps with a launcher screen were found on this phone."
+                    if launchable_only
+                    else "No installed apps were found on this phone."
+                    if include_system
+                    else "No user-installed apps were found on this phone."
+                )
             )
             return None
 
@@ -630,9 +756,29 @@ class ControlPanel:
         dialog.minsize(320, 280)
         dialog.grab_set()
 
-        tk.Label(dialog, text="Search installed apps by name:").pack(
+        tk.Label(
+            dialog,
+            text=(
+                "Search apps you can open by name:"
+                if launchable_only
+                else "Search all installed apps by name:"
+                if include_system
+                else "Search user-installed apps by name:"
+            ),
+        ).pack(
             anchor="w", padx=12, pady=(12, 4)
         )
+        if include_system:
+            tk.Label(
+                dialog,
+                text=(
+                    "Only apps with a launcher screen are listed."
+                    if launchable_only
+                    else "System apps are marked."
+                ),
+                fg="#555555",
+                anchor="w",
+            ).pack(fill="x", padx=12, pady=(0, 6))
         search_var = tk.StringVar()
         search = tk.Entry(dialog, textvariable=search_var)
         search.pack(fill="x", padx=12, pady=(0, 8))
@@ -659,11 +805,11 @@ class ControlPanel:
             visible_apps.extend(
                 app
                 for app in apps
-                if query in app[0].casefold() or query in app[1].casefold()
+                if query in app.label.casefold() or query in app.package.casefold()
             )
             app_list.delete(0, "end")
             for app in visible_apps:
-                app_list.insert("end", app[0])
+                app_list.insert("end", app.label)
             if visible_apps:
                 app_list.selection_set(0)
 
@@ -694,20 +840,39 @@ class ControlPanel:
         serial = self.selected_phone()
         if not serial:
             return
-        app = self.choose_app(serial, "Open app")
+        app = self.choose_app(serial, "Open app", launchable_only=True)
         if not app:
             return
-        label, package = app
+        label = app.label
+        component = app.component
+        if not component:
+            self.phone_action_status.configure(
+                text=f"Android did not provide a launcher activity for {label}."
+            )
+            return
         try:
-            self.run_adb(
+            result = self.run_adb(
                 serial,
                 "shell",
-                "am start -a android.intent.action.MAIN "
-                "-c android.intent.category.LAUNCHER "
-                f"-p {shlex.quote(package)}",
+                "am",
+                "start",
+                "-W",
+                "-n",
+                component,
                 timeout=15,
             )
-        except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+            output = f"{result.stdout}\n{result.stderr}"
+            if re.search(
+                r"(?im)^\s*(?:Error:|Exception:)|Error type \d+|unable to resolve|does not exist",
+                output,
+            ):
+                raise RuntimeError(output.strip())
+        except (
+            OSError,
+            RuntimeError,
+            subprocess.CalledProcessError,
+            subprocess.TimeoutExpired,
+        ) as error:
             self.report_phone_error(f"Open {label}", error)
         else:
             self.phone_action_status.configure(text=f"Opened {label} on {serial}.")
@@ -719,7 +884,7 @@ class ControlPanel:
         app = self.choose_app(serial, "Force-stop app")
         if not app:
             return
-        label, package = app
+        label, package = app.label, app.package
         if not messagebox.askyesno(
             "Confirm force-stop",
             f"Force-stop {label} on {serial}?",
@@ -740,7 +905,7 @@ class ControlPanel:
         app = self.choose_app(serial, "Uninstall app")
         if not app:
             return
-        label, package = app
+        label, package = app.label, app.package
         if not messagebox.askyesno(
             "Confirm uninstall",
             f"Uninstall {label} for the current Android user on {serial}?",
@@ -802,7 +967,9 @@ class ControlPanel:
         except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
             self.report_phone_error("Wake screen", error)
         else:
-            self.phone_action_status.configure(text="Sent wake-screen event.")
+            self.phone_action_status.configure(
+                text="Wake command sent. If the phone is locked, unlock it on the phone."
+            )
 
     def adjust_brightness(self, change):
         serial = self.selected_phone()
