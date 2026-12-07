@@ -22,6 +22,9 @@ done
 if command -v python3 >/dev/null 2>&1 && ! python3 -c 'import tkinter' >/dev/null 2>&1; then
     missing+=("Python Tkinter")
 fi
+if command -v python3 >/dev/null 2>&1 && ! python3 -c 'import gi, cairo; gi.require_version("Gtk", "3.0"); gi.require_version("Gst", "1.0"); from gi.repository import Gtk, Gst, Gdk' >/dev/null 2>&1; then
+    missing+=("PyGObject GTK3/GStreamer")
+fi
 if command -v ffmpeg >/dev/null 2>&1; then
     ffmpeg_formats=$(ffmpeg -hide_banner -formats 2>&1 || true)
     ffmpeg_encoders=$(ffmpeg -hide_banner -encoders 2>&1 || true)
@@ -35,7 +38,7 @@ fi
 if (( ${#missing[@]} > 0 )); then
     printf 'Missing required dependencies: %s\n' "${missing[*]}" >&2
     printf 'Install FFmpeg, Python 3 with Tkinter, and xrandr (or xdpyinfo), then rerun this installer.\n' >&2
-    printf 'Common package names: Debian/Ubuntu: ffmpeg python3-tk x11-xserver-utils; Fedora: ffmpeg python3-tkinter xrandr; Arch: ffmpeg tk xorg-xrandr.\n' >&2
+    printf 'Common package names: Debian/Ubuntu: ffmpeg python3-tk python3-gi gir1.2-gtk-3.0 gir1.2-gstreamer-1.0 gstreamer1.0-plugins-base gstreamer1.0-plugins-good x11-xserver-utils; Fedora: ffmpeg python3-tkinter python3-gobject gtk3 gstreamer1 gstreamer1-plugins-base gstreamer1-plugins-good xrandr; Arch: ffmpeg tk python-gobject gtk3 gstreamer gst-plugins-base gst-plugins-good xorg-xrandr.\n' >&2
     exit 1
 fi
 
@@ -54,6 +57,7 @@ files=(
     rec-panel.py
     rec-ui.py
     rec-dialog.py
+    circle-cam.py
 )
 
 for entry in "${commands[@]}"; do

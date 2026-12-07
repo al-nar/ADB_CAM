@@ -49,8 +49,9 @@ pause or resume, and `record-toggle stop` to finish. Recordings default to
 
 The recorder depends on `bash`, `python3` with Tkinter, `ffmpeg`, and a Linux
 desktop session. FFmpeg must include its `x11grab` input and `libx264` encoder.
-The installer checks these requirements and reports common package names when
-something is missing. Phone-camera features additionally use Android Debug Bridge
+The circle and fullscreen camera windows also require PyGObject, GTK 3, and
+GStreamer with V4L2 support. The installer checks these requirements and reports
+common package names when something is missing. Phone-camera features additionally use Android Debug Bridge
 (`adb`) and `scrcpy`, or a camera stream URL. Camera capture can use
 `/dev/video0`; phone-camera streaming to a virtual camera may require
 `v4l2loopback`. Some optional dialogs and desktop shortcuts use `zenity`,
