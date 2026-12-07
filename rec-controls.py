@@ -2,16 +2,19 @@
 
 import os
 import re
+import shlex
 import shutil
 import subprocess
-import tkinter as tk
 import time
+import tkinter as tk
 from pathlib import Path
-from tkinter import filedialog, messagebox, simpledialog
+from tkinter import filedialog, messagebox, simpledialog, ttk
+from urllib.parse import quote, urlparse
 
 
 SCRIPT = Path(__file__).with_name("record-toggle.sh")
 ADB = shutil.which("adb")
+AAPT = shutil.which("aapt")
 RUN_DIR = os.path.join(
     os.environ.get("XDG_RUNTIME_DIR", "/tmp"), f"screen_rec_{os.getuid()}"
 )
@@ -37,6 +40,22 @@ PHONE_KEYS = (
     ("Escape", 111),
     ("Recent apps", 187),
 )
+
+APP_LABEL_OVERRIDES = {
+    "com.android.chrome": "Chrome",
+    "com.android.settings": "Settings",
+    "com.android.vending": "Google Play Store",
+    "com.google.android.apps.maps": "Google Maps",
+    "com.google.android.apps.photos": "Google Photos",
+    "com.google.android.gm": "Gmail",
+    "com.google.android.youtube": "YouTube",
+    "com.instagram.android": "Instagram",
+    "com.facebook.katana": "Facebook",
+    "com.facebook.orca": "Messenger",
+    "com.whatsapp": "WhatsApp",
+    "com.spotify.music": "Spotify",
+    "com.microsoft.teams": "Microsoft Teams",
+}
 
 ROWS = (
     ("Start recording", ("start",), "Begin screen recording", "Ctrl+Shift+R"),
@@ -119,6 +138,7 @@ class ControlPanel:
         phone = tk.LabelFrame(self.content, text="Android phone (ADB)")
         phone.pack(fill="x", padx=16, pady=(0, 14))
         self.device_var = tk.StringVar(value="")
+        tk.Label(phone, text="Selected phone:").pack(side="left", padx=(8, 2))
         self.device_menu = tk.OptionMenu(phone, self.device_var, "")
         self.device_menu.pack(side="left", padx=8, pady=6)
         tk.Button(phone, text="Refresh phones", command=self.refresh_devices).pack(
@@ -129,8 +149,25 @@ class ControlPanel:
         )
         self.device_status.pack(side="left", padx=4, pady=6)
 
-        phone_keys = tk.LabelFrame(self.content, text="Send one key to the selected phone")
-        phone_keys.pack(fill="x", padx=16, pady=(0, 14))
+        phone_tabs = ttk.Notebook(self.content)
+        phone_tabs.pack(fill="both", expand=True, padx=16, pady=(0, 8))
+        keys_tab = tk.Frame(phone_tabs, padx=10, pady=10)
+        apps_tab = tk.Frame(phone_tabs, padx=10, pady=10)
+        files_tab = tk.Frame(phone_tabs, padx=10, pady=10)
+        settings_tab = tk.Frame(phone_tabs, padx=10, pady=10)
+        phone_tabs.add(keys_tab, text="Keys & scrolling")
+        phone_tabs.add(apps_tab, text="Apps")
+        phone_tabs.add(files_tab, text="Files & capture")
+        phone_tabs.add(settings_tab, text="Phone settings")
+        self.phone_tabs = phone_tabs
+
+        tk.Label(
+            keys_tab,
+            text="Send a single button press to the selected phone.",
+            anchor="w",
+        ).pack(fill="x", pady=(0, 8))
+        phone_keys = tk.LabelFrame(keys_tab, text="Phone keys")
+        phone_keys.pack(fill="x", pady=(0, 10))
         self.phone_buttons = []
         for index, (label, keycode) in enumerate(PHONE_KEYS):
             button = tk.Button(
@@ -152,46 +189,104 @@ class ControlPanel:
         for column in range(phone_key_columns):
             phone_keys.grid_columnconfigure(column, weight=1)
 
-        phone_tools = tk.LabelFrame(self.content, text="Phone actions")
-        phone_tools.pack(fill="x", padx=16, pady=(0, 8))
-        phone_buttons = (
-            ("Scroll page up", self.scroll_up),
-            ("Scroll page down", self.scroll_down),
-            ("Pull file from phone", self.pull_file),
-            ("Install APK", self.install_apk),
-            ("Uninstall app", self.uninstall_app),
-            ("Take screenshot", self.take_screenshot),
-        )
         self.phone_tool_buttons = []
-        for index, (label, action) in enumerate(phone_buttons):
-            button = tk.Button(
-                phone_tools,
-                text=label,
-                state="disabled",
-                command=action,
-            )
-            button.grid(row=index // 3, column=index % 3, padx=4, pady=4, sticky="ew")
-            self.phone_tool_buttons.append(button)
-        for column in range(3):
-            phone_tools.grid_columnconfigure(column, weight=1)
-
+        self.add_phone_actions(
+            keys_tab,
+            "Scroll the current phone screen",
+            (("Scroll up", self.scroll_up), ("Scroll down", self.scroll_down)),
+        )
+        self.add_phone_actions(
+            apps_tab,
+            "Search installed apps by name, or choose an APK file to install.",
+            (
+                ("Open app", self.open_app),
+                ("Force-stop app", self.force_stop_app),
+                ("Uninstall app", self.uninstall_app),
+                ("Install APK from computer", self.install_apk),
+            ),
+        )
+        self.add_phone_actions(
+            files_tab,
+            "Choose each file or save location when prompted.",
+            (
+                ("Send file to phone", self.push_file),
+                ("Pull file from phone", self.pull_file),
+                ("Open phone file", self.open_phone_file),
+                ("Save phone screenshot", self.take_screenshot),
+            ),
+        )
         self.screen_record_button = tk.Button(
-            self.content,
+            files_tab,
             text="Start phone screen recording",
             state="disabled",
             command=self.toggle_screen_recording,
         )
-        self.screen_record_button.pack(fill="x", padx=16, pady=(0, 4))
-        self.phone_action_status = tk.Label(
-            self.content, text="", anchor="w", wraplength=760
+        self.screen_record_button.pack(fill="x", pady=(12, 4))
+        self.add_phone_actions(
+            settings_tab,
+            "Control the selected phone. Some actions ask for confirmation.",
+            (
+                ("Open Android Settings", self.open_settings),
+                ("Lock phone", self.lock_screen),
+                ("Wake phone", self.wake_screen),
+                ("Brightness up", lambda: self.adjust_brightness(25)),
+                ("Brightness down", lambda: self.adjust_brightness(-25)),
+                ("Toggle portrait / landscape", self.rotate_display),
+                ("Open web address", self.open_url),
+                ("Type text on phone", self.type_text),
+                ("Send PC clipboard text", self.send_clipboard),
+                ("Reboot phone", self.reboot_phone),
+                ("Show phone information", self.show_device_info),
+            ),
         )
-        self.phone_action_status.pack(fill="x", padx=16, pady=(0, 10))
+
+        self.phone_action_status = tk.Label(
+            self.content,
+            text="Connect and authorize your phone to enable the phone controls.",
+            anchor="w",
+            justify="left",
+            wraplength=760,
+        )
+        self.phone_action_status.pack(fill="x", padx=16, pady=(0, 4))
+        tk.Label(
+            self.content,
+            text="Only actions you click are sent to the selected, authorized phone.",
+            fg="#555555",
+            anchor="w",
+        ).pack(fill="x", padx=16, pady=(0, 10))
         self.fit_initial_window()
         self.devices = []
         self.screen_record = None
         self.root.after(100, self.refresh_devices)
         self.refresh()
         self.root.protocol("WM_DELETE_WINDOW", self.close_panel)
+
+    def add_phone_actions(self, parent, description, actions):
+        tk.Label(parent, text=description, anchor="w", justify="left").pack(
+            fill="x", pady=(0, 10)
+        )
+        grid = tk.Frame(parent)
+        grid.pack(fill="x", anchor="n")
+        columns = 2 if len(actions) > 4 else max(1, len(actions))
+        for index, (label, callback) in enumerate(actions):
+            button = tk.Button(
+                grid,
+                text=label,
+                state="disabled",
+                command=callback,
+                padx=8,
+                pady=6,
+            )
+            button.grid(
+                row=index // columns,
+                column=index % columns,
+                padx=4,
+                pady=4,
+                sticky="ew",
+            )
+            self.phone_tool_buttons.append(button)
+        for column in range(columns):
+            grid.grid_columnconfigure(column, weight=1)
 
     def fit_initial_window(self):
         self.root.update_idletasks()
@@ -442,9 +537,11 @@ class ControlPanel:
         )
         if not apk_path:
             return
+        app_label = self.apk_label(apk_path)
+        name = f"{app_label}\n{apk_path}" if app_label else apk_path
         if not messagebox.askyesno(
             "Install APK",
-            f"Install this app on {serial}?\n\n{apk_path}",
+            f"Install this app on {serial}?\n\n{name}",
             parent=self.root,
         ):
             return
@@ -457,27 +554,196 @@ class ControlPanel:
                 text=result.stdout.strip() or f"APK installed on {serial}."
             )
 
+    def apk_label(self, apk_path):
+        if not AAPT:
+            return Path(apk_path).stem.replace("_", " ").replace("-", " ").title()
+        try:
+            result = subprocess.run(
+                [AAPT, "dump", "badging", apk_path],
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+        except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            return Path(apk_path).stem.replace("_", " ").replace("-", " ").title()
+        match = re.search(r"^application-label:'([^']*)'", result.stdout, re.MULTILINE)
+        return match.group(1) if match else (
+            Path(apk_path).stem.replace("_", " ").replace("-", " ").title()
+        )
+
+    @staticmethod
+    def friendly_app_name(package):
+        if package in APP_LABEL_OVERRIDES:
+            return APP_LABEL_OVERRIDES[package]
+        parts = package.split(".")
+        name = parts[-1]
+        if name in {"app", "android", "mobile", "client", "main"} and len(parts) > 1:
+            name = parts[-2]
+        name = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", name)
+        name = re.sub(r"[_-]+", " ", name).strip()
+        return name.title() or package
+
+    def list_user_apps(self, serial):
+        result = self.run_adb(serial, "shell", "pm", "list", "packages", "-3")
+        packages = sorted(
+            {
+                line[len("package:") :].strip()
+                for line in result.stdout.splitlines()
+                if line.strip().startswith("package:")
+            },
+            key=str.casefold,
+        )
+        apps = [(self.friendly_app_name(package), package) for package in packages]
+        labels = {}
+        for app in apps:
+            label = app[0]
+            labels[label.casefold()] = labels.get(label.casefold(), 0) + 1
+        label_numbers = {}
+        unique_apps = []
+        for label, package in apps:
+            if labels[label.casefold()] > 1:
+                label_numbers[label.casefold()] = label_numbers.get(label.casefold(), 0) + 1
+                label = f"{label} ({label_numbers[label.casefold()]})"
+            unique_apps.append((label, package))
+        return sorted(
+            unique_apps,
+            key=lambda app: (app[0].casefold(), app[1].casefold()),
+        )
+
+    def choose_app(self, serial, title):
+        try:
+            apps = self.list_user_apps(serial)
+        except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+            self.report_phone_error("List apps", error)
+            return None
+        if not apps:
+            self.phone_action_status.configure(
+                text="No user-installed apps were found on this phone."
+            )
+            return None
+
+        dialog = tk.Toplevel(self.root)
+        dialog.title(title)
+        dialog.transient(self.root)
+        dialog.geometry("440x420")
+        dialog.minsize(320, 280)
+        dialog.grab_set()
+
+        tk.Label(dialog, text="Search installed apps by name:").pack(
+            anchor="w", padx=12, pady=(12, 4)
+        )
+        search_var = tk.StringVar()
+        search = tk.Entry(dialog, textvariable=search_var)
+        search.pack(fill="x", padx=12, pady=(0, 8))
+
+        list_frame = tk.Frame(dialog)
+        list_frame.pack(fill="both", expand=True, padx=12, pady=4)
+        scrollbar = tk.Scrollbar(list_frame)
+        scrollbar.pack(side="right", fill="y")
+        app_list = tk.Listbox(
+            list_frame,
+            yscrollcommand=scrollbar.set,
+            exportselection=False,
+            activestyle="dotbox",
+        )
+        app_list.pack(side="left", fill="both", expand=True)
+        scrollbar.configure(command=app_list.yview)
+        selected = []
+        visible_apps = []
+
+        def filter_apps(*args):
+            _ = args
+            query = search_var.get().casefold().strip()
+            visible_apps.clear()
+            visible_apps.extend(
+                app
+                for app in apps
+                if query in app[0].casefold() or query in app[1].casefold()
+            )
+            app_list.delete(0, "end")
+            for app in visible_apps:
+                app_list.insert("end", app[0])
+            if visible_apps:
+                app_list.selection_set(0)
+
+        def accept(_event=None):
+            if _event is not None and _event.widget not in (app_list, search):
+                return
+            selection = app_list.curselection()
+            if selection:
+                selected.append(visible_apps[selection[0]])
+                dialog.destroy()
+
+        search_var.trace_add("write", filter_apps)
+        app_list.bind("<Double-Button-1>", accept)
+        search.bind("<Return>", lambda event: accept(event))
+        filter_apps()
+
+        buttons = tk.Frame(dialog)
+        buttons.pack(fill="x", padx=12, pady=(4, 12))
+        tk.Button(buttons, text="Cancel", command=dialog.destroy).pack(side="right")
+        tk.Button(buttons, text="Select", command=accept).pack(
+            side="right", padx=(0, 8)
+        )
+        search.focus_set()
+        self.root.wait_window(dialog)
+        return selected[0] if selected else None
+
+    def open_app(self):
+        serial = self.selected_phone()
+        if not serial:
+            return
+        app = self.choose_app(serial, "Open app")
+        if not app:
+            return
+        label, package = app
+        try:
+            self.run_adb(
+                serial,
+                "shell",
+                "am start -a android.intent.action.MAIN "
+                "-c android.intent.category.LAUNCHER "
+                f"-p {shlex.quote(package)}",
+                timeout=15,
+            )
+        except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+            self.report_phone_error(f"Open {label}", error)
+        else:
+            self.phone_action_status.configure(text=f"Opened {label} on {serial}.")
+
+    def force_stop_app(self):
+        serial = self.selected_phone()
+        if not serial:
+            return
+        app = self.choose_app(serial, "Force-stop app")
+        if not app:
+            return
+        label, package = app
+        if not messagebox.askyesno(
+            "Confirm force-stop",
+            f"Force-stop {label} on {serial}?",
+            parent=self.root,
+        ):
+            return
+        try:
+            self.run_adb(serial, "shell", "am", "force-stop", package)
+        except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+            self.report_phone_error(f"Force-stop {label}", error)
+        else:
+            self.phone_action_status.configure(text=f"Force-stopped {label}.")
+
     def uninstall_app(self):
         serial = self.selected_phone()
         if not serial:
             return
-        package = simpledialog.askstring(
-            "Uninstall app",
-            "Android app package name (for example com.example.app):",
-            parent=self.root,
-        )
-        if not package:
+        app = self.choose_app(serial, "Uninstall app")
+        if not app:
             return
-        if not re.fullmatch(r"[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+", package):
-            messagebox.showerror(
-                "Uninstall app",
-                "Enter a valid package name with no spaces or shell characters.",
-                parent=self.root,
-            )
-            return
+        label, package = app
         if not messagebox.askyesno(
             "Confirm uninstall",
-            f"Uninstall {package} for the current Android user on {serial}?",
+            f"Uninstall {label} for the current Android user on {serial}?",
             parent=self.root,
         ):
             return
@@ -489,8 +755,361 @@ class ControlPanel:
             self.report_phone_error("Uninstall app", error)
         else:
             self.phone_action_status.configure(
-                text=result.stdout.strip() or f"Uninstall command completed for {package}."
+                text=result.stdout.strip() or f"Uninstalled {label}."
             )
+
+    def open_settings(self):
+        serial = self.selected_phone()
+        if not serial:
+            return
+        try:
+            self.run_adb(
+                serial,
+                "shell",
+                "am",
+                "start",
+                "-a",
+                "android.settings.SETTINGS",
+            )
+        except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+            self.report_phone_error("Open Settings", error)
+        else:
+            self.phone_action_status.configure(text="Opened Android Settings.")
+
+    def lock_screen(self):
+        serial = self.selected_phone()
+        if not serial:
+            return
+        if not messagebox.askyesno(
+            "Lock phone screen",
+            f"Lock the screen on {serial}?",
+            parent=self.root,
+        ):
+            return
+        try:
+            self.run_adb(serial, "shell", "input", "keyevent", "223", timeout=8)
+        except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+            self.report_phone_error("Lock screen", error)
+        else:
+            self.phone_action_status.configure(text="Sent screen-lock event.")
+
+    def wake_screen(self):
+        serial = self.selected_phone()
+        if not serial:
+            return
+        try:
+            self.run_adb(serial, "shell", "input", "keyevent", "224", timeout=8)
+        except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+            self.report_phone_error("Wake screen", error)
+        else:
+            self.phone_action_status.configure(text="Sent wake-screen event.")
+
+    def adjust_brightness(self, change):
+        serial = self.selected_phone()
+        if not serial:
+            return
+        try:
+            mode = self.run_adb(
+                serial, "shell", "settings", "get", "system", "screen_brightness_mode"
+            ).stdout.strip()
+            current_text = self.run_adb(
+                serial, "shell", "settings", "get", "system", "screen_brightness"
+            ).stdout.strip()
+            current = int(current_text)
+            if mode == "1":
+                if not messagebox.askyesno(
+                    "Switch to manual brightness?",
+                    "Brightness control needs manual mode. Switch off automatic brightness?",
+                    parent=self.root,
+                ):
+                    return
+                self.run_adb(
+                    serial,
+                    "shell",
+                    "settings",
+                    "put",
+                    "system",
+                    "screen_brightness_mode",
+                    "0",
+                )
+            updated = max(0, min(255, current + change))
+            self.run_adb(
+                serial,
+                "shell",
+                "settings",
+                "put",
+                "system",
+                "screen_brightness",
+                str(updated),
+            )
+        except (
+            OSError,
+            ValueError,
+            subprocess.CalledProcessError,
+            subprocess.TimeoutExpired,
+        ) as error:
+            self.report_phone_error("Adjust brightness", error)
+        else:
+            self.phone_action_status.configure(
+                text=f"Screen brightness set to {updated}/255."
+            )
+
+    def rotate_display(self):
+        serial = self.selected_phone()
+        if not serial:
+            return
+        try:
+            auto_rotate = self.run_adb(
+                serial, "shell", "settings", "get", "system", "accelerometer_rotation"
+            ).stdout.strip()
+            current_text = self.run_adb(
+                serial, "shell", "settings", "get", "system", "user_rotation"
+            ).stdout.strip()
+            current = int(current_text)
+            if current not in (0, 1, 2, 3):
+                raise ValueError(f"Unexpected current screen rotation: {current_text}")
+            if auto_rotate == "1" and not messagebox.askyesno(
+                "Turn off automatic rotation?",
+                "Switching orientation locks rotation and turns off automatic rotation.",
+                parent=self.root,
+            ):
+                return
+            updated = 1 if current in (0, 2) else 0
+            self.run_adb(
+                serial,
+                "shell",
+                "settings",
+                "put",
+                "system",
+                "user_rotation",
+                str(updated),
+            )
+            if auto_rotate == "1":
+                self.run_adb(
+                    serial,
+                    "shell",
+                    "settings",
+                    "put",
+                    "system",
+                    "accelerometer_rotation",
+                    "0",
+                )
+        except (
+            OSError,
+            ValueError,
+            subprocess.CalledProcessError,
+            subprocess.TimeoutExpired,
+        ) as error:
+            self.report_phone_error("Rotate display", error)
+        else:
+            direction = "landscape" if updated == 1 else "portrait"
+            self.phone_action_status.configure(
+                text=f"Display set to {direction}; automatic rotation is off."
+            )
+
+    def open_url(self):
+        serial = self.selected_phone()
+        if not serial:
+            return
+        url = simpledialog.askstring(
+            "Open URL on phone",
+            "Enter an HTTP or HTTPS address:",
+            parent=self.root,
+        )
+        if not url:
+            return
+        parsed = urlparse(url)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            messagebox.showerror(
+                "Open URL on phone",
+                "Enter a complete http:// or https:// address.",
+                parent=self.root,
+            )
+            return
+        url = quote(url, safe=":/?#[]@!$&'()*+,;=%")
+        try:
+            self.run_adb(
+                serial,
+                "shell",
+                f"am start -a android.intent.action.VIEW -d {shlex.quote(url)}",
+                timeout=15,
+            )
+        except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+            self.report_phone_error("Open URL", error)
+        else:
+            self.phone_action_status.configure(text=f"Opened URL on {serial}.")
+
+    def send_text(self, serial, text):
+        if not text:
+            return
+        if "\n" in text or "\r" in text or any(ord(char) < 32 for char in text):
+            messagebox.showerror(
+                "Type text",
+                "Text must not contain newline or control characters.",
+                parent=self.root,
+            )
+            return
+        encoded = text.replace(" ", "%s")
+        try:
+            self.run_adb(
+                serial,
+                "shell",
+                f"input text {shlex.quote(encoded)}",
+                timeout=15,
+            )
+        except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+            self.report_phone_error("Type text", error)
+        else:
+            self.phone_action_status.configure(
+                text=f"Sent {len(text)} characters to the focused phone field."
+            )
+
+    def type_text(self):
+        serial = self.selected_phone()
+        if not serial:
+            return
+        text = simpledialog.askstring(
+            "Type text on phone",
+            "Text to enter into the currently focused phone field:",
+            parent=self.root,
+        )
+        if text:
+            self.send_text(serial, text)
+
+    def send_clipboard(self):
+        serial = self.selected_phone()
+        if not serial:
+            return
+        try:
+            text = self.root.clipboard_get()
+        except tk.TclError as error:
+            self.phone_action_status.configure(text=f"Could not read PC clipboard: {error}")
+            return
+        if not messagebox.askyesno(
+            "Send clipboard text",
+            f"Send {len(text)} clipboard characters to the focused field on {serial}?",
+            parent=self.root,
+        ):
+            return
+        self.send_text(serial, text)
+
+    def push_file(self):
+        serial = self.selected_phone()
+        if not serial:
+            return
+        local_path = filedialog.askopenfilename(
+            parent=self.root,
+            title="Choose file to send to phone",
+        )
+        if not local_path:
+            return
+        remote_dir = simpledialog.askstring(
+            "Send file to phone",
+            "Destination folder on phone:",
+            initialvalue="/sdcard/Download/",
+            parent=self.root,
+        )
+        if not remote_dir:
+            return
+        if not remote_dir.startswith("/") or "\n" in remote_dir or "\r" in remote_dir:
+            messagebox.showerror(
+                "Send file to phone",
+                "Destination must be an absolute phone path without line breaks.",
+                parent=self.root,
+            )
+            return
+        if not messagebox.askyesno(
+            "Confirm file transfer",
+            f"Send {Path(local_path).name} to {remote_dir} on {serial}?",
+            parent=self.root,
+        ):
+            return
+        try:
+            self.run_adb(serial, "push", local_path, remote_dir, timeout=180)
+        except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+            self.report_phone_error("Send file", error)
+        else:
+            self.phone_action_status.configure(
+                text=f"Sent {Path(local_path).name} to {remote_dir}."
+            )
+
+    def open_phone_file(self):
+        serial = self.selected_phone()
+        if not serial:
+            return
+        remote_path = simpledialog.askstring(
+            "Open file on phone",
+            "Absolute phone file path:",
+            initialvalue="/sdcard/Download/",
+            parent=self.root,
+        )
+        if not remote_path:
+            return
+        if not remote_path.startswith("/") or "\n" in remote_path or "\r" in remote_path:
+            messagebox.showerror(
+                "Open file on phone",
+                "Enter an absolute phone path without line breaks.",
+                parent=self.root,
+            )
+            return
+        uri = "file://" + quote(remote_path, safe="/:@")
+        try:
+            self.run_adb(
+                serial,
+                "shell",
+                f"am start -a android.intent.action.VIEW -d {shlex.quote(uri)} -t '*/*'",
+                timeout=15,
+            )
+        except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+            self.report_phone_error("Open file", error)
+        else:
+            self.phone_action_status.configure(text=f"Opened {remote_path} on {serial}.")
+
+    def reboot_phone(self):
+        serial = self.selected_phone()
+        if not serial:
+            return
+        if not messagebox.askyesno(
+            "Reboot phone",
+            f"Reboot {serial} now? Unsaved work on the phone may be lost.",
+            parent=self.root,
+        ):
+            return
+        try:
+            self.run_adb(serial, "reboot", timeout=10)
+        except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+            self.report_phone_error("Reboot phone", error)
+        else:
+            self.phone_action_status.configure(text=f"Sent reboot command to {serial}.")
+
+    def show_device_info(self):
+        serial = self.selected_phone()
+        if not serial:
+            return
+        try:
+            android_version = self.run_adb(
+                serial, "shell", "getprop", "ro.build.version.release"
+            ).stdout.strip()
+            model = self.run_adb(
+                serial, "shell", "getprop", "ro.product.model"
+            ).stdout.strip()
+            battery = self.run_adb(serial, "shell", "dumpsys", "battery").stdout
+            storage = self.run_adb(
+                serial, "shell", "df", "-h", "/data"
+            ).stdout.strip()
+        except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+            self.report_phone_error("Read device info", error)
+            return
+        level_match = re.search(r"^\s*level:\s*(\d+)", battery, re.MULTILINE)
+        battery_level = f"{level_match.group(1)}%" if level_match else "Unavailable"
+        messagebox.showinfo(
+            "Phone information",
+            f"Device: {model or 'Unknown'}\n"
+            f"Android: {android_version or 'Unknown'}\n"
+            f"Battery: {battery_level}\n\n"
+            f"Storage:\n{storage or 'Unavailable'}",
+            parent=self.root,
+        )
 
     def take_screenshot(self):
         serial = self.selected_phone()

@@ -88,8 +88,11 @@ shortcut beside each one. The panel opens centered, uses 8 or 10 columns for
 phone keys on wider displays, and keeps standard window controls for moving,
 resizing, minimizing, and maximizing. On narrow displays it uses fewer columns
 and scrolls vertically; use the scrollbar or mouse wheel to reach every
-control. The panel controls recording and the camera preview; it does not
-provide general phone touch control.
+control. Phone controls are grouped into Keys & scrolling, Apps, Files &
+capture, and Phone settings tabs. Choose the authorized phone from the
+Selected phone menu; status and action results appear below the tabs. The panel
+controls recording and the camera preview; it does not provide general phone
+touch control.
 To send individual Android key events, install `adb`, connect the phone over
 USB, enable USB debugging, and approve the computer on the phone. Open the
 panel and choose the authorized phone; each button sends one event only when
@@ -98,15 +101,24 @@ Power/lock (26), L (40), Menu (82), Notifications (83), Enter (66), volume
 buttons, and other navigation keys. Scroll buttons send one visible swipe.
 Power asks for confirmation because it can lock or wake the screen.
 
-The same panel can pull a chosen file from the phone, install a selected APK
-(with confirmation), uninstall an app for the current Android user (with
-package-name validation and confirmation), save a phone screenshot, and start
-or stop a phone screen recording (up to 180 seconds). Screen recordings are
-visible in the panel, can be stopped and saved to the computer, and are not
-left running if you close the panel. File transfer and capture run only when
-you click their buttons. These controls send input to the selected phone; they
-do not capture or log computer keystrokes. For full interactive screen
-mirroring, use `scrcpy` separately.
+Phone actions include scrolling, pulling or sending files, installing a
+selected local APK, opening apps, force-stopping or uninstalling apps, taking a
+screenshot, and recording the phone screen (up to 180 seconds). Open,
+force-stop, and uninstall use a searchable list of installed user apps and
+display friendly names rather than package IDs; names are inferred from Android
+package identifiers, so some may be approximate. APK installation uses a local
+file picker and shows the app label when the optional `aapt` utility is
+installed.
+
+Other actions open Settings or a URL/file, lock or wake the screen, adjust
+brightness, rotate the display, type text into the focused phone field, send PC
+clipboard text after confirmation, reboot after confirmation, or show basic
+device information. Rotation can turn off automatic rotation, and brightness
+controls may switch the phone to manual brightness after confirmation. Phone
+screen recordings can be stopped and saved to the computer; closing the panel
+asks before stopping and saving. File transfers and device actions run only
+when clicked. These controls do not capture or log computer keystrokes. For
+full interactive screen mirroring, use `scrcpy` separately.
 
 The recorder depends on `bash`, `python3` with Tkinter, `ffmpeg`, and a Linux
 desktop session. FFmpeg must include its `x11grab` input and `libx264` encoder.
@@ -129,11 +141,12 @@ requirements. Do not use the software for covert surveillance, unauthorized
 access, harassment, or to bypass another person's security or privacy choices.
 
 The visible Android controls send selected ADB commands only after a user
-chooses a connected, authorized device and clicks an action. Actions such as
-installing or uninstalling apps, pulling files, taking screenshots, and
-recording a phone screen can alter or expose data; check the selected device,
-destination, and intended effect before confirming. CAM_REC does not capture
-or log computer keystrokes.
+chooses a connected, authorized device and clicks an action. Installing,
+uninstalling, force-stopping, or opening apps; sending text or clipboard
+contents; transferring or opening files; changing device settings; rebooting;
+and capturing the phone screen can alter or expose data. Check the selected
+device, destination, and intended effect before confirming. CAM_REC does not
+capture or log computer keystrokes.
 
 You are responsible for complying with the laws and rules that apply where
 you and affected people are located, including laws concerning computer
