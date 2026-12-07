@@ -1335,16 +1335,17 @@ update)
     fi
 
     changed=0
-    while IFS= read -r -d '' file; do
-        relative=${file#"$temp_dir/repo/"}
-        if [ "$relative" = ".git" ] || [[ "$relative" == .git/* ]]; then
-            continue
-        fi
-        if [ ! -f "$SCRIPT_DIR/$relative" ] || ! cmp -s "$file" "$SCRIPT_DIR/$relative"; then
+    managed_files=(
+        record-toggle.sh record-toggleclear.sh
+        rec-bar.py rec-controls.py rec-panel.py rec-ui.py rec-dialog.py
+        circle-cam.py adb-cam.sh uninstall.sh
+    )
+    for relative in "${managed_files[@]}"; do
+        if [ ! -f "$SCRIPT_DIR/$relative" ] || ! cmp -s "$temp_dir/repo/$relative" "$SCRIPT_DIR/$relative"; then
             changed=1
             break
         fi
-    done < <(find "$temp_dir/repo" -type f -print0)
+    done
 
     if [ "$changed" -eq 0 ]; then
         echo "adb cam is up to date"
