@@ -83,6 +83,47 @@ for entry in "${commands[@]}"; do
     ln -sfn "$DATA_DIR/$source" "$BIN_DIR/$name"
 done
 
+APPLICATIONS_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+install -d -m 755 "$APPLICATIONS_DIR"
+cat > "$APPLICATIONS_DIR/cam-rec.desktop" <<EOF
+[Desktop Entry]
+Name=CAM_REC
+Comment=Record the Linux desktop and optionally show a camera
+Exec=$BIN_DIR/record-toggle start
+Icon=media-record
+Terminal=false
+Type=Application
+Categories=AudioVideo;Recorder;
+Actions=start;pause;stop;rotate;layout;
+
+[Desktop Action start]
+Name=Start Recording
+Exec=$BIN_DIR/record-toggle start
+
+[Desktop Action pause]
+Name=Pause or Resume
+Exec=$BIN_DIR/record-toggle pause
+
+[Desktop Action stop]
+Name=Stop Recording
+Exec=$BIN_DIR/record-toggle stop
+
+[Desktop Action rotate]
+Name=Rotate Camera
+Exec=$BIN_DIR/record-toggle rotate
+
+[Desktop Action layout]
+Name=Switch Camera Layout
+Exec=$BIN_DIR/record-toggle layout
+EOF
+chmod 755 "$APPLICATIONS_DIR/cam-rec.desktop"
+
+if command -v xfconf-query >/dev/null 2>&1; then
+    key="<Primary><Shift>R"
+    xfconf-query -c xfce4-keyboard-shortcuts -p "/commands/custom/$key" -n -t string -s "$DATA_DIR/record-toggle.sh start" >/dev/null 2>&1 \
+        || xfconf-query -c xfce4-keyboard-shortcuts -p "/commands/custom/$key" -s "$DATA_DIR/record-toggle.sh start" >/dev/null 2>&1
+fi
+
 printf 'Installed commands in %s\n' "$BIN_DIR"
 if [[ ":${PATH:-}:" != *":$BIN_DIR:"* ]]; then
     printf 'Add this to your shell startup file, then open a new terminal:\n'

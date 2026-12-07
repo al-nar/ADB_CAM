@@ -47,6 +47,12 @@ Start a recording with `record-toggle start`. Use `record-toggle pause` to
 pause or resume, and `record-toggle stop` to finish. Recordings default to
 `~/Videos`; set `REC_OUT_DIR` to choose another output directory.
 
+In XFCE, `Ctrl+Shift+R` starts recording whenever the app is installed. While
+recording, `Ctrl+Shift+P` pauses/resumes, `Ctrl+Shift+S` stops, `Ctrl+Shift+O`
+rotates the camera, `Ctrl+Shift+F` switches circle/fullscreen layout, and
+`Ctrl+Shift+X` switches cameras. The application menu also provides Start,
+Pause/Resume, Stop, Rotate Camera, and Switch Camera Layout actions.
+
 The recorder depends on `bash`, `python3` with Tkinter, `ffmpeg`, and a Linux
 desktop session. FFmpeg must include its `x11grab` input and `libx264` encoder.
 The circle and fullscreen camera windows also require PyGObject, GTK 3, and

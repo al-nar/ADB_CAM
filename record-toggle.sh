@@ -425,6 +425,13 @@ HOTKEYS=(
     "<Primary><Shift>Down|zoom out"
 )
 
+bind_start_hotkey() {
+    command -v xfconf-query >/dev/null 2>&1 || return 0
+    local key="<Primary><Shift>R"
+    xfconf-query -c xfce4-keyboard-shortcuts -p "/commands/custom/$key" -n -t string -s "$SELF_PATH start" >/dev/null 2>&1 \
+        || xfconf-query -c xfce4-keyboard-shortcuts -p "/commands/custom/$key" -s "$SELF_PATH start" >/dev/null 2>&1
+}
+
 bind_hotkeys() {
     command -v xfconf-query >/dev/null 2>&1 || return 0
     local e key cmd
@@ -1049,6 +1056,7 @@ if [ ! -f "$UI" ]; then
 fi
 
 # --- Actions --------------------------------------------------------------
+bind_start_hotkey
 case "$ACTION" in
 start)
     if [ -f "$SESSION_FILE" ]; then
