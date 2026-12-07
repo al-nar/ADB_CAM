@@ -1313,6 +1313,46 @@ layout)
     fi
     ;;
 
+update)
+    if ! command -v git >/dev/null 2>&1; then
+        echo "Cannot update: git is not installed." >&2
+        exit 1
+    fi
+
+    remote_url="https://github.com/al-nar/ADB_CAM.git"
+    temp_dir=$(mktemp -d "${TMPDIR:-/tmp}/adb-cam-update.XXXXXX") || exit 1
+    trap 'rm -rf "$temp_dir"' EXIT
+
+    if ! git clone --quiet --depth 1 --branch main "$remote_url" "$temp_dir/repo"; then
+        echo "Could not fetch updates from GitHub." >&2
+        exit 1
+    fi
+
+    changed=0
+    while IFS= read -r -d '' file; do
+        relative=${file#"$temp_dir/repo/"}
+        if [ "$relative" = ".git" ] || [[ "$relative" == .git/* ]]; then
+            continue
+        fi
+        if [ ! -f "$SCRIPT_DIR/$relative" ] || ! cmp -s "$file" "$SCRIPT_DIR/$relative"; then
+            changed=1
+            break
+        fi
+    done < <(find "$temp_dir/repo" -type f -print0)
+
+    if [ "$changed" -eq 0 ]; then
+        echo "adb cam is up to date"
+        exit 0
+    fi
+
+    if bash "$temp_dir/repo/install.sh"; then
+        echo "adb cam updated successfully"
+    else
+        echo "adb cam update failed" >&2
+        exit 1
+    fi
+    ;;
+
 zoom)
     case "$ARG" in
         in)    KEYNAME=ctrl+shift+Up ;;
@@ -1334,7 +1374,7 @@ zoom)
     ;;
 
 *)
-    echo "Usage: $0 {start|pause|stop|rotate|switch|layout|zoom in|zoom out|zoom reset}" >&2
+    echo "Usage: $0 {start|pause|stop|rotate|switch|layout|update|zoom in|zoom out|zoom reset}" >&2
     exit 2
     ;;
 esac

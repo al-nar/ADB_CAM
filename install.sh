@@ -49,6 +49,7 @@ fi
 commands=(
     "record-toggle:record-toggle.sh"
     "record-toggleclear:record-toggleclear.sh"
+    "adb-cam:adb-cam.sh"
 )
 files=(
     record-toggle.sh
@@ -59,6 +60,7 @@ files=(
     rec-ui.py
     rec-dialog.py
     circle-cam.py
+    adb-cam.sh
     uninstall.sh
 )
 

@@ -74,7 +74,9 @@ WSL mode captures the Linux/X11 desktop surface, not the Windows desktop. Use
 the native Windows install above to capture Windows screens.
 
 Start a recording with `record-toggle start`. Use `record-toggle pause` to
-pause or resume, and `record-toggle stop` to finish. Recordings default to
+pause or resume, and `record-toggle stop` to finish. Run `adb-cam update` to
+fetch the latest GitHub release; it prints `adb cam is up to date` when no
+changes are available. Recordings default to
 `~/Videos`; set `REC_OUT_DIR` to choose another output directory.
 
 In XFCE, `Ctrl+Shift+R` starts recording whenever the app is installed. While

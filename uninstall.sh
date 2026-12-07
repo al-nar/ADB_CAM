@@ -35,7 +35,8 @@ fi
 
 for entry in \
     "record-toggle:record-toggle.sh" \
-    "record-toggleclear:record-toggleclear.sh"
+    "record-toggleclear:record-toggleclear.sh" \
+    "adb-cam:adb-cam.sh"
 do
     name=${entry%%:*}
     source=${entry#*:}
@@ -57,6 +58,7 @@ fi
 for file in \
     record-toggle.sh \
     record-toggleclear.sh \
+    adb-cam.sh \
     rec-bar.py \
     rec-controls.py \
     rec-panel.py \
