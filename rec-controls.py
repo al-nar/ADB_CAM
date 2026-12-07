@@ -2143,18 +2143,30 @@ class ControlPanel:
             parent=self.root,
         ):
             return
+        normalized_remote_dir = remote_dir.rstrip("/") or "/"
+        remote_target = (
+            f"/{local_path.name}"
+            if normalized_remote_dir == "/"
+            else f"{normalized_remote_dir}/{local_path.name}"
+        )
         try:
             self.run_transfer(
-                serial, "push", str(local_path), remote_dir, timeout=900
+                serial, "push", str(local_path), remote_target, timeout=900
+            )
+            self.run_adb(
+                serial,
+                "shell",
+                f"test -e {shlex.quote(remote_target)}",
+                timeout=15,
             )
         except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
             self.report_phone_error("Send file", error)
         else:
             self.add_history_entry(
-                "push", local_path, f"sent to {remote_dir} on {serial}"
+                "push", local_path, f"sent to {remote_target} on {serial}"
             )
             self.phone_action_status.configure(
-                text=f"Sent {local_path.name} to {remote_dir}."
+                text=f"Sent {local_path.name} to {remote_target}."
             )
 
     def open_phone_file(self):
