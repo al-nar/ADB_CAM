@@ -55,20 +55,44 @@ class ControlPanel:
     def __init__(self, root):
         self.root = root
         root.title("CAM_REC controls")
-        root.resizable(False, False)
+        root.resizable(True, True)
 
-        tk.Label(root, text="CAM_REC controls", font=("Sans", 16, "bold")).pack(
+        shell = tk.Frame(root)
+        shell.pack(fill="both", expand=True)
+        self.canvas = tk.Canvas(shell, highlightthickness=0)
+        scrollbar = tk.Scrollbar(shell, orient="vertical", command=self.canvas.yview)
+        self.canvas.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side="right", fill="y")
+        self.canvas.pack(side="left", fill="both", expand=True)
+        self.content = tk.Frame(self.canvas)
+        self.content_window = self.canvas.create_window(
+            (0, 0), window=self.content, anchor="nw"
+        )
+        self.content.bind("<Configure>", self.update_scroll_region)
+        self.canvas.bind("<Configure>", self.resize_content)
+        root.bind_all("<MouseWheel>", self.on_mousewheel, add="+")
+        root.bind_all("<Button-4>", self.on_mousewheel, add="+")
+        root.bind_all("<Button-5>", self.on_mousewheel, add="+")
+        screen_width = root.winfo_screenwidth()
+        if screen_width >= 1500:
+            phone_key_columns = 10
+        elif screen_width >= 1100:
+            phone_key_columns = 8
+        else:
+            phone_key_columns = 4
+
+        tk.Label(self.content, text="CAM_REC controls", font=("Sans", 16, "bold")).pack(
             anchor="w", padx=16, pady=(14, 2)
         )
         tk.Label(
-            root,
+            self.content,
             text="Click an action, or use its shortcut while recording.",
             fg="#555555",
         ).pack(anchor="w", padx=16, pady=(0, 10))
 
         self.actions = {}
         for label, command, description, shortcut in ROWS:
-            row = tk.Frame(root)
+            row = tk.Frame(self.content)
             row.pack(fill="x", padx=16, pady=3)
             button = tk.Button(
                 row,
@@ -87,12 +111,12 @@ class ControlPanel:
             self.actions[action_name] = button
 
         tk.Label(
-            root,
+            self.content,
             text="Show this panel: Ctrl+Shift+D",
             fg="#555555",
         ).pack(anchor="w", padx=16, pady=(10, 14))
 
-        phone = tk.LabelFrame(root, text="Android phone (ADB)")
+        phone = tk.LabelFrame(self.content, text="Android phone (ADB)")
         phone.pack(fill="x", padx=16, pady=(0, 14))
         self.device_var = tk.StringVar(value="")
         self.device_menu = tk.OptionMenu(phone, self.device_var, "")
@@ -105,7 +129,7 @@ class ControlPanel:
         )
         self.device_status.pack(side="left", padx=4, pady=6)
 
-        phone_keys = tk.LabelFrame(root, text="Send one key to the selected phone")
+        phone_keys = tk.LabelFrame(self.content, text="Send one key to the selected phone")
         phone_keys.pack(fill="x", padx=16, pady=(0, 14))
         self.phone_buttons = []
         for index, (label, keycode) in enumerate(PHONE_KEYS):
@@ -117,12 +141,18 @@ class ControlPanel:
                     name, code
                 ),
             )
-            button.grid(row=index // 4, column=index % 4, padx=4, pady=4, sticky="ew")
+            button.grid(
+                row=index // phone_key_columns,
+                column=index % phone_key_columns,
+                padx=4,
+                pady=4,
+                sticky="ew",
+            )
             self.phone_buttons.append(button)
-        for column in range(4):
+        for column in range(phone_key_columns):
             phone_keys.grid_columnconfigure(column, weight=1)
 
-        phone_tools = tk.LabelFrame(root, text="Phone actions")
+        phone_tools = tk.LabelFrame(self.content, text="Phone actions")
         phone_tools.pack(fill="x", padx=16, pady=(0, 8))
         phone_buttons = (
             ("Scroll page up", self.scroll_up),
@@ -146,19 +176,56 @@ class ControlPanel:
             phone_tools.grid_columnconfigure(column, weight=1)
 
         self.screen_record_button = tk.Button(
-            root,
+            self.content,
             text="Start phone screen recording",
             state="disabled",
             command=self.toggle_screen_recording,
         )
         self.screen_record_button.pack(fill="x", padx=16, pady=(0, 4))
-        self.phone_action_status = tk.Label(root, text="", anchor="w", wraplength=760)
+        self.phone_action_status = tk.Label(
+            self.content, text="", anchor="w", wraplength=760
+        )
         self.phone_action_status.pack(fill="x", padx=16, pady=(0, 10))
+        self.fit_initial_window()
         self.devices = []
         self.screen_record = None
         self.root.after(100, self.refresh_devices)
         self.refresh()
         self.root.protocol("WM_DELETE_WINDOW", self.close_panel)
+
+    def fit_initial_window(self):
+        self.root.update_idletasks()
+        screen_width = self.root.winfo_screenwidth()
+        screen_height = self.root.winfo_screenheight()
+        width = min(max(self.content.winfo_reqwidth() + 24, 560), screen_width - 48, 1440)
+        height = min(max(self.content.winfo_reqheight(), 360), screen_height - 96, 900)
+        x = max(0, (screen_width - width) // 2)
+        y = max(0, (screen_height - height) // 2)
+        self.root.geometry(f"{width}x{height}+{x}+{y}")
+
+    def update_scroll_region(self, event):
+        self.canvas.configure(scrollregion=(0, 0, event.width, event.height))
+
+    def resize_content(self, event):
+        self.canvas.itemconfigure(self.content_window, width=event.width)
+
+    def on_mousewheel(self, event):
+        widget = self.root.winfo_containing(event.x_root, event.y_root)
+        while widget is not None and widget is not self.root:
+            if widget is self.content:
+                if event.num == 4:
+                    self.canvas.yview_scroll(-3, "units")
+                elif event.num == 5:
+                    self.canvas.yview_scroll(3, "units")
+                else:
+                    delta = event.delta
+                    units = -1 if delta > 0 else 1
+                    if abs(delta) >= 120:
+                        units *= max(1, abs(delta) // 120)
+                    self.canvas.yview_scroll(units * 3, "units")
+                return "break"
+            widget = widget.master
+        return None
 
     def run_action(self, command):
         try:

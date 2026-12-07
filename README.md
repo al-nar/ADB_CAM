@@ -84,8 +84,12 @@ rotates the camera, `Ctrl+Shift+F` switches circle/fullscreen layout, and
 Pause/Resume, Stop, Rotate Camera, and Switch Camera Layout actions.
 Press `Ctrl+Shift+D` to open the visible controls panel. It provides buttons for
 the recording and phone-camera preview actions, with a short description and
-shortcut beside each one. The panel controls recording and the camera preview;
-it does not provide general phone touch control.
+shortcut beside each one. The panel opens centered, uses 8 or 10 columns for
+phone keys on wider displays, and keeps standard window controls for moving,
+resizing, minimizing, and maximizing. On narrow displays it uses fewer columns
+and scrolls vertically; use the scrollbar or mouse wheel to reach every
+control. The panel controls recording and the camera preview; it does not
+provide general phone touch control.
 To send individual Android key events, install `adb`, connect the phone over
 USB, enable USB debugging, and approve the computer on the phone. Open the
 panel and choose the authorized phone; each button sends one event only when
