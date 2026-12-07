@@ -1066,6 +1066,7 @@ class ControlPanel:
         path_var = tk.StringVar(value="/sdcard")
         top = tk.Frame(dialog)
         top.pack(fill="x", padx=10, pady=10)
+        tk.Label(top, text="Current folder:").pack(side="left", padx=(0, 6))
         path_entry = tk.Entry(top, textvariable=path_var)
         path_entry.pack(side="left", fill="x", expand=True)
         list_frame = tk.Frame(dialog)
@@ -1166,6 +1167,10 @@ class ControlPanel:
             side="left", padx=(6, 0)
         )
         tk.Button(buttons, text="Up one folder", command=go_up).pack(side="left")
+        if mode == "directory":
+            tk.Button(buttons, text="Open selected folder", command=navigate).pack(
+                side="left", padx=(6, 0)
+            )
         tk.Button(buttons, text="Cancel", command=dialog.destroy).pack(side="right")
         tk.Button(
             buttons,
@@ -1194,10 +1199,7 @@ class ControlPanel:
         listing.bind("<MouseWheel>", listbox_mousewheel)
         listing.bind("<Button-4>", listbox_mousewheel)
         listing.bind("<Button-5>", listbox_mousewheel)
-        listing.bind(
-            "<Return>",
-            (lambda _event: accept()) if mode == "directory" else navigate,
-        )
+        listing.bind("<Return>", navigate)
         show_directory(path_var.get())
         self.root.wait_window(dialog)
         return result[0] if result else None
