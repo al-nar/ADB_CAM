@@ -1,16 +1,21 @@
 #!/usr/bin/env python3
 
+import json
+import base64
 import os
 import re
+import select
 import shlex
 import shutil
 import subprocess
+import tempfile
 import time
 import tkinter as tk
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, urlencode, urlparse
 
 
 SCRIPT = Path(__file__).with_name("record-toggle.sh")
@@ -21,6 +26,7 @@ RUN_DIR = os.path.join(
 )
 SESSION_FILE = os.path.join(RUN_DIR, "session")
 PAUSE_FILE = os.path.join(RUN_DIR, "paused")
+STATE_FILE = Path.home() / ".config" / "cam-rec" / "control-state.json"
 
 PHONE_KEYS = (
     ("Home", 3),
@@ -109,6 +115,30 @@ ROWS = (
 class ControlPanel:
     def __init__(self, root):
         self.root = root
+        self.state_data = self.load_state()
+        stored_favorites = self.state_data.get("favorites", {})
+        self.favorites = (
+            {str(package): str(label) for package, label in stored_favorites.items()}
+            if isinstance(stored_favorites, dict)
+            else {}
+        )
+        stored_transfers = self.state_data.get("transfer_history", [])
+        self.transfer_history = (
+            [entry for entry in stored_transfers if isinstance(entry, dict)]
+            if isinstance(stored_transfers, list)
+            else []
+        )
+        stored_captures = self.state_data.get("capture_history", [])
+        self.capture_history = (
+            [entry for entry in stored_captures if isinstance(entry, dict)]
+            if isinstance(stored_captures, list)
+            else []
+        )
+        self.phone_dimensions = (1080, 2400)
+        self._touch_start = None
+        self.app_metadata_cache = {}
+        self.screen_preview_bounds = (0, 0, 240, 400)
+        self.screen_preview_image = None
         root.title("CAM_REC controls")
         root.resizable(True, True)
 
@@ -198,15 +228,56 @@ class ControlPanel:
 
         phone_tabs = ttk.Notebook(self.content)
         phone_tabs.pack(fill="both", expand=True, padx=16, pady=(0, 8))
+        dashboard_tab = tk.Frame(phone_tabs, padx=10, pady=10)
         keys_tab = tk.Frame(phone_tabs, padx=10, pady=10)
         apps_tab = tk.Frame(phone_tabs, padx=10, pady=10)
         files_tab = tk.Frame(phone_tabs, padx=10, pady=10)
         settings_tab = tk.Frame(phone_tabs, padx=10, pady=10)
+        phone_tabs.add(dashboard_tab, text="Dashboard")
         phone_tabs.add(keys_tab, text="Keys & scrolling")
         phone_tabs.add(apps_tab, text="Apps")
         phone_tabs.add(files_tab, text="Files & capture")
         phone_tabs.add(settings_tab, text="Phone settings")
         self.phone_tabs = phone_tabs
+
+        tk.Label(
+            dashboard_tab,
+            text="Selected phone status",
+            font=("TkDefaultFont", 11, "bold"),
+            anchor="w",
+        ).pack(fill="x")
+        self.dashboard_status = tk.Label(
+            dashboard_tab, text="Connect an authorized phone to see its status.",
+            anchor="w", justify="left",
+        )
+        self.dashboard_status.pack(fill="x", pady=(4, 8))
+        tk.Button(
+            dashboard_tab, text="Refresh dashboard", command=self.refresh_dashboard
+        ).pack(anchor="w", pady=(0, 12))
+        tk.Label(
+            dashboard_tab, text="Favorite apps", font=("TkDefaultFont", 11, "bold"),
+            anchor="w",
+        ).pack(fill="x")
+        favorite_row = tk.Frame(dashboard_tab)
+        favorite_row.pack(fill="both", expand=True, pady=(4, 0))
+        self.favorite_list = tk.Listbox(favorite_row, height=6, exportselection=False)
+        favorite_scroll = tk.Scrollbar(
+            favorite_row, orient="vertical", command=self.favorite_list.yview
+        )
+        self.favorite_list.configure(yscrollcommand=favorite_scroll.set)
+        self.favorite_list.pack(side="left", fill="both", expand=True)
+        favorite_scroll.pack(side="right", fill="y")
+        favorite_buttons = tk.Frame(dashboard_tab)
+        favorite_buttons.pack(fill="x", pady=(6, 0))
+        tk.Button(
+            favorite_buttons, text="Open selected favorite",
+            command=self.open_favorite,
+        ).pack(side="left", padx=(0, 6))
+        tk.Button(
+            favorite_buttons, text="Remove favorite",
+            command=self.remove_favorite,
+        ).pack(side="left")
+        self.refresh_favorites()
 
         tk.Label(
             keys_tab,
@@ -242,6 +313,28 @@ class ControlPanel:
             "Scroll the current phone screen",
             (("Scroll up", self.scroll_up), ("Scroll down", self.scroll_down)),
         )
+        touch_frame = tk.LabelFrame(keys_tab, text="Tap or swipe phone screen")
+        touch_frame.pack(pady=(10, 0))
+        self.touch_canvas = tk.Canvas(
+            touch_frame, width=240, height=400, background="#20242b",
+            highlightthickness=1, highlightbackground="#777777",
+        )
+        self.touch_canvas.pack(padx=8, pady=8)
+        self.touch_canvas.create_text(
+            120, 200, text="Click or drag here", fill="white",
+            font=("TkDefaultFont", 11),
+        )
+        self.touch_canvas.bind("<ButtonPress-1>", self.touch_start)
+        self.touch_canvas.bind("<ButtonRelease-1>", self.touch_end)
+        tk.Label(
+            touch_frame,
+            text="Coordinates are scaled to the selected phone's screen.",
+            fg="#555555",
+        ).pack(padx=8, pady=(0, 8))
+        tk.Button(
+            touch_frame, text="Refresh phone screen preview",
+            command=self.refresh_screen_preview,
+        ).pack(padx=8, pady=(0, 8))
         self.add_phone_actions(
             apps_tab,
             "Search installed apps by name. To install an APK, open folders in "
@@ -255,14 +348,40 @@ class ControlPanel:
         )
         self.add_phone_actions(
             files_tab,
-            "Choose each file or save location when prompted.",
+            "Browse phone and computer folders; select individual files or folders.",
             (
-                ("Send file to phone", self.push_file),
-                ("Pull file from phone", self.pull_file),
+                ("Browse phone files", self.browse_phone_files),
+                ("Send file or folder to phone", self.push_file),
+                ("Pull file or folder from phone", self.pull_file),
                 ("Open phone file", self.open_phone_file),
                 ("Save phone screenshot", self.take_screenshot),
             ),
         )
+        self.transfer_progress = ttk.Progressbar(
+            files_tab, orient="horizontal", mode="determinate", maximum=100,
+        )
+        self.transfer_progress.pack(fill="x", pady=(8, 2))
+        self.transfer_status = tk.Label(
+            files_tab, text="Transfer history and saved captures appear below.",
+            anchor="w", justify="left",
+        )
+        self.transfer_status.pack(fill="x", pady=(0, 4))
+        tk.Label(files_tab, text="Recent transfers and captures", anchor="w").pack(
+            fill="x", pady=(4, 2)
+        )
+        history_row = tk.Frame(files_tab)
+        history_row.pack(fill="both", expand=True)
+        self.history_list = tk.Listbox(history_row, height=5, exportselection=False)
+        history_scroll = tk.Scrollbar(
+            history_row, orient="vertical", command=self.history_list.yview
+        )
+        self.history_list.configure(yscrollcommand=history_scroll.set)
+        self.history_list.pack(side="left", fill="both", expand=True)
+        history_scroll.pack(side="right", fill="y")
+        tk.Button(
+            files_tab, text="Open selected local file", command=self.open_history_file
+        ).pack(anchor="w", pady=(4, 0))
+        self.refresh_history()
         self.screen_record_button = tk.Button(
             files_tab,
             text="Start phone screen recording",
@@ -274,6 +393,9 @@ class ControlPanel:
             settings_tab,
             "Control the selected phone. Some actions ask for confirmation.",
             (
+                ("Launch scrcpy screen mirror", self.launch_scrcpy),
+                ("Open notifications", lambda: self.send_phone_key("Notifications", 83)),
+                ("Open Quick Settings", lambda: self.send_phone_key("Quick Settings", 176)),
                 ("Open Android Settings", self.open_settings),
                 ("Lock phone", self.lock_screen),
                 ("Wake screen (unlock on phone)", self.wake_screen),
@@ -288,6 +410,28 @@ class ControlPanel:
                 ("Show phone information", self.show_device_info),
             ),
         )
+        self.brightness_value = tk.DoubleVar(value=128)
+        tk.Label(settings_tab, text="Screen brightness (manual)", anchor="w").pack(
+            fill="x", pady=(10, 0)
+        )
+        self.brightness_scale = ttk.Scale(
+            settings_tab, from_=0, to=255, variable=self.brightness_value,
+            command=self.update_brightness_label,
+        )
+        self.brightness_scale.pack(fill="x", pady=(2, 0))
+        self.brightness_scale.bind("<ButtonRelease-1>", self.apply_brightness_scale)
+        self.brightness_label = tk.Label(settings_tab, text="128 / 255", anchor="w")
+        self.brightness_label.pack(fill="x", pady=(0, 8))
+        self.volume_value = tk.DoubleVar(value=7)
+        tk.Label(settings_tab, text="Media volume", anchor="w").pack(fill="x")
+        self.volume_scale = ttk.Scale(
+            settings_tab, from_=0, to=15, variable=self.volume_value,
+            command=self.update_volume_label,
+        )
+        self.volume_scale.pack(fill="x", pady=(2, 0))
+        self.volume_scale.bind("<ButtonRelease-1>", self.apply_volume_scale)
+        self.volume_label = tk.Label(settings_tab, text="7 / 15", anchor="w")
+        self.volume_label.pack(fill="x", pady=(0, 8))
 
         self.phone_action_status = tk.Label(
             self.content,
@@ -336,6 +480,294 @@ class ControlPanel:
             self.phone_tool_buttons.append(button)
         for column in range(columns):
             grid.grid_columnconfigure(column, weight=1)
+
+    def load_state(self):
+        if not STATE_FILE.exists():
+            return {}
+        try:
+            with STATE_FILE.open(encoding="utf-8") as state_file:
+                state = json.load(state_file)
+        except (OSError, json.JSONDecodeError) as error:
+            messagebox.showwarning(
+                "CAM_REC controls",
+                f"Could not load saved favorites/history:\n{error}",
+                parent=self.root,
+            )
+            return {}
+        return state if isinstance(state, dict) else {}
+
+    def save_state(self):
+        self.state_data["favorites"] = self.favorites
+        self.state_data["transfer_history"] = self.transfer_history[-100:]
+        self.state_data["capture_history"] = self.capture_history[-100:]
+        try:
+            STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+            temporary_path = STATE_FILE.with_suffix(".tmp")
+            with temporary_path.open("w", encoding="utf-8") as state_file:
+                json.dump(self.state_data, state_file, indent=2)
+            temporary_path.replace(STATE_FILE)
+        except OSError as error:
+            messagebox.showerror(
+                "CAM_REC controls",
+                f"Could not save favorites/history:\n{error}",
+                parent=self.root,
+            )
+
+    def refresh_favorites(self):
+        self.favorite_entries = sorted(
+            self.favorites.items(), key=lambda item: item[1].casefold()
+        )
+        self.favorite_list.delete(0, "end")
+        for package, label in self.favorite_entries:
+            self.favorite_list.insert("end", f"{label}  ({package})")
+
+    def toggle_favorite(self, app):
+        if app.package in self.favorites:
+            del self.favorites[app.package]
+        else:
+            self.favorites[app.package] = app.label.removesuffix(" (system)")
+        self.save_state()
+        self.refresh_favorites()
+
+    def open_favorite(self):
+        selection = self.favorite_list.curselection()
+        if not selection:
+            return
+        serial = self.selected_phone()
+        if not serial:
+            return
+        package, label = self.favorite_entries[selection[0]]
+        try:
+            app = next(
+                app for app in self.list_launchable_apps(serial)
+                if app.package == package
+            )
+            result = self.run_adb(
+                serial, "shell", "am", "start", "-W", "-n", app.component,
+                timeout=15,
+            )
+            output = f"{result.stdout}\n{result.stderr}"
+            if re.search(
+                r"(?im)^\s*(?:Error:|Exception:)|Error type \d+|unable to resolve|does not exist",
+                output,
+            ):
+                raise RuntimeError(output.strip())
+        except StopIteration:
+            self.phone_action_status.configure(
+                text=f"{label} is no longer launchable on this phone."
+            )
+        except (
+            OSError, RuntimeError, subprocess.CalledProcessError,
+            subprocess.TimeoutExpired,
+        ) as error:
+            self.report_phone_error(f"Open {label}", error)
+        else:
+            self.phone_action_status.configure(text=f"Opened favorite {label}.")
+
+    def remove_favorite(self):
+        selection = self.favorite_list.curselection()
+        if not selection:
+            return
+        package = self.favorite_entries[selection[0]][0]
+        del self.favorites[package]
+        self.save_state()
+        self.refresh_favorites()
+
+    def add_history_entry(self, kind, path, details):
+        entry = {
+            "kind": kind,
+            "path": str(path),
+            "details": details,
+            "time": time.strftime("%Y-%m-%d %H:%M"),
+        }
+        target = self.capture_history if kind in {"screenshot", "recording"} else self.transfer_history
+        target.append(entry)
+        self.save_state()
+        self.refresh_history()
+
+    def refresh_history(self):
+        if not hasattr(self, "history_list"):
+            return
+        self.history_entries = sorted(
+            self.transfer_history + self.capture_history,
+            key=lambda item: item.get("time", ""),
+            reverse=True,
+        )
+        self.history_list.delete(0, "end")
+        for entry in self.history_entries:
+            self.history_list.insert(
+                "end",
+                f"{entry.get('time', '')}  [{entry.get('kind', 'file')}] "
+                f"{Path(entry.get('path', '')).name}",
+            )
+
+    def open_history_file(self):
+        selection = self.history_list.curselection()
+        if not selection:
+            return
+        path = Path(self.history_entries[selection[0]].get("path", ""))
+        if not path.is_file():
+            messagebox.showerror(
+                "Open saved file", f"File is no longer available:\n{path}",
+                parent=self.root,
+            )
+            return
+        try:
+            subprocess.Popen(["xdg-open", str(path)], start_new_session=True)
+        except OSError as error:
+            messagebox.showerror(
+                "Open saved file", f"Could not open {path}:\n{error}",
+                parent=self.root,
+            )
+
+    def update_brightness_label(self, value):
+        value = round(float(value))
+        self.brightness_label.configure(text=f"{value} / 255")
+
+    def apply_brightness_scale(self, _event=None):
+        serial = self.selected_phone()
+        if not serial:
+            return
+        value = round(self.brightness_value.get())
+        try:
+            mode = self.run_adb(
+                serial, "shell", "settings", "get", "system",
+                "screen_brightness_mode",
+            ).stdout.strip()
+            if mode == "1" and not messagebox.askyesno(
+                "Switch to manual brightness?",
+                "This slider needs manual brightness. Turn off automatic brightness?",
+                parent=self.root,
+            ):
+                return
+            if mode == "1":
+                self.run_adb(
+                    serial, "shell", "settings", "put", "system",
+                    "screen_brightness_mode", "0",
+                )
+            self.run_adb(
+                serial, "shell", "settings", "put", "system",
+                "screen_brightness", str(value),
+            )
+        except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+            self.report_phone_error("Set brightness", error)
+        else:
+            self.phone_action_status.configure(text=f"Brightness set to {value}/255.")
+
+    def update_volume_label(self, value):
+        value = round(float(value))
+        maximum = round(float(self.volume_scale.cget("to")))
+        self.volume_label.configure(text=f"{value} / {maximum}")
+
+    def apply_volume_scale(self, _event=None):
+        serial = self.selected_phone()
+        if not serial:
+            return
+        value = round(self.volume_value.get())
+        maximum = round(float(self.volume_scale.cget("to")))
+        try:
+            result = self.run_adb(
+                serial, "shell", "cmd", "media_session", "volume",
+                "--stream", "3", "--set", str(value), timeout=12,
+            )
+        except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+            self.report_phone_error("Set media volume", error)
+        else:
+            self.phone_action_status.configure(
+                text=result.stdout.strip() or f"Media volume set to {value}/{maximum}."
+            )
+
+    def touch_start(self, event):
+        left, top, width, height = self.screen_preview_bounds
+        if not (left <= event.x <= left + width and top <= event.y <= top + height):
+            self._touch_start = None
+            return
+        self._touch_start = (event.x, event.y)
+
+    def touch_end(self, event):
+        start = self._touch_start
+        self._touch_start = None
+        if start is None:
+            return
+        left, top, width, height = self.screen_preview_bounds
+        if width <= 0 or height <= 0:
+            return
+        screen_width, screen_height = self.phone_dimensions
+        start_x = max(
+            0, min(screen_width - 1, round((start[0] - left) * screen_width / width))
+        )
+        start_y = max(
+            0, min(screen_height - 1, round((start[1] - top) * screen_height / height))
+        )
+        end_x = max(
+            0, min(screen_width - 1, round((event.x - left) * screen_width / width))
+        )
+        end_y = max(
+            0, min(screen_height - 1, round((event.y - top) * screen_height / height))
+        )
+        try:
+            serial = self.selected_phone()
+            if not serial:
+                return
+            if abs(end_x - start_x) + abs(end_y - start_y) < 18:
+                self.run_adb(
+                    serial, "shell", "input", "tap", str(end_x), str(end_y), timeout=8
+                )
+                action = f"Tapped ({end_x}, {end_y})"
+            else:
+                self.run_adb(
+                    serial, "shell", "input", "swipe", str(start_x), str(start_y),
+                    str(end_x), str(end_y), "350", timeout=8,
+                )
+                action = f"Swiped ({start_x}, {start_y}) to ({end_x}, {end_y})"
+        except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+            self.report_phone_error("Touch screen", error)
+        else:
+            self.phone_action_status.configure(text=f"{action} on {serial}.")
+            self.touch_canvas.delete("touch-marker")
+            self.touch_canvas.create_oval(
+                left + end_x * width / screen_width - 5,
+                top + end_y * height / screen_height - 5,
+                left + end_x * width / screen_width + 5,
+                top + end_y * height / screen_height + 5,
+                outline="#63d471", width=2, tags="touch-marker",
+            )
+
+    def refresh_screen_preview(self):
+        serial = self.selected_phone()
+        if not serial:
+            return
+        try:
+            result = subprocess.run(
+                [ADB, "-s", serial, "exec-out", "screencap", "-p"],
+                check=True, capture_output=True, timeout=15,
+            )
+            image = tk.PhotoImage(data=base64.b64encode(result.stdout).decode("ascii"))
+        except (OSError, tk.TclError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+            self.report_phone_error("Refresh screen preview", error)
+            return
+        screen_width, screen_height = image.width(), image.height()
+        if screen_width <= 0 or screen_height <= 0:
+            self.phone_action_status.configure(text="Phone returned an empty screen image.")
+            return
+        scale = max(
+            1, (screen_width + 239) // 240, (screen_height + 399) // 400
+        )
+        image = image.subsample(scale, scale)
+        shown_width, shown_height = image.width(), image.height()
+        left = (240 - shown_width) // 2
+        top = (400 - shown_height) // 2
+        self.screen_preview_bounds = (left, top, shown_width, shown_height)
+        self.phone_dimensions = (screen_width, screen_height)
+        self.touch_canvas.delete("screen-preview")
+        self.touch_canvas.delete("touch-marker")
+        self.touch_canvas.create_image(
+            120, 200, image=image, tags="screen-preview"
+        )
+        self.screen_preview_image = image
+        self.phone_action_status.configure(
+            text=f"Screen preview refreshed from {serial} ({screen_width}x{screen_height})."
+        )
 
     def fit_initial_window(self):
         self.root.update_idletasks()
@@ -444,7 +876,7 @@ class ControlPanel:
         for serial in self.devices:
             menu.add_command(
                 label=serial,
-                command=lambda value=serial: self.device_var.set(value),
+                command=lambda value=serial: self.select_device(value),
             )
         selected = self.device_var.get()
         if selected not in self.devices:
@@ -456,6 +888,8 @@ class ControlPanel:
             button.configure(state=enabled)
         for button in self.phone_tool_buttons:
             button.configure(state=enabled)
+        self.brightness_scale.configure(state=enabled)
+        self.volume_scale.configure(state=enabled)
         if self.screen_record is None:
             self.screen_record_button.configure(state=enabled)
         else:
@@ -463,6 +897,86 @@ class ControlPanel:
             self.screen_record_button.configure(
                 state="normal", text="Stop and save phone screen recording"
             )
+        if getattr(self, "_dashboard_serial", None) != selected:
+            self._dashboard_serial = selected
+            self.root.after(50, self.refresh_dashboard)
+
+    def select_device(self, serial):
+        self.device_var.set(serial)
+        self.update_phone_controls()
+
+    def refresh_dashboard(self):
+        serial = self.device_var.get()
+        if serial not in self.devices:
+            self.dashboard_status.configure(
+                text="No authorized phone selected. Connect a phone and approve USB debugging."
+            )
+            return
+        try:
+            model = self.run_adb(
+                serial, "shell", "getprop", "ro.product.model", timeout=8
+            ).stdout.strip()
+            android = self.run_adb(
+                serial, "shell", "getprop", "ro.build.version.release", timeout=8
+            ).stdout.strip()
+            battery = self.run_adb(
+                serial, "shell", "dumpsys", "battery", timeout=10
+            ).stdout
+            storage = self.run_adb(
+                serial, "shell", "df", "-h", "/data", timeout=10
+            ).stdout.splitlines()
+            dimensions = self.run_adb(
+                serial, "shell", "wm", "size", timeout=8
+            ).stdout
+            brightness = self.run_adb(
+                serial, "shell", "settings", "get", "system",
+                "screen_brightness", timeout=8,
+            ).stdout.strip()
+        except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+            self.dashboard_status.configure(text=f"Could not refresh phone status: {error}")
+            return
+        level_match = re.search(r"^\s*level:\s*(\d+)", battery, re.MULTILINE)
+        size_match = re.findall(r"(\d+)x(\d+)", dimensions)
+        if size_match:
+            self.phone_dimensions = tuple(map(int, size_match[-1]))
+        if brightness.isdigit():
+            self.brightness_value.set(max(0, min(255, int(brightness))))
+            self.update_brightness_label(brightness)
+        else:
+            self.brightness_label.configure(
+                text="Brightness level unavailable (manual scale 0-255)"
+            )
+        storage_line = storage[-1].strip() if len(storage) > 1 else "Unavailable"
+        battery_text = f"{level_match.group(1)}%" if level_match else "Unavailable"
+        self.dashboard_status.configure(
+            text=(
+                f"Device: {model or 'Unknown'}  |  Android: {android or 'Unknown'}\n"
+                f"Battery: {battery_text}  |  Storage: {storage_line}\n"
+                f"Connection: {serial} (authorized)"
+            )
+        )
+        try:
+            volume = self.run_adb(
+                serial, "shell", "cmd", "media_session", "volume",
+                "--stream", "3", "--get", timeout=8,
+            ).stdout
+        except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            self.volume_label.configure(text="Volume status unavailable (slider range 0-15)")
+        else:
+            current_match = re.search(r"\bvolume\s*[=:]\s*(\d+)", volume, re.IGNORECASE)
+            maximum_match = re.search(
+                r"\bmaxVolume\s*[=:]\s*(\d+)", volume, re.IGNORECASE
+            )
+            if current_match and maximum_match and int(maximum_match.group(1)) > 0:
+                maximum = int(maximum_match.group(1))
+                current = min(maximum, int(current_match.group(1)))
+                self.volume_scale.configure(to=maximum)
+                self.volume_value.set(current)
+                self.volume_label.configure(text=f"{current} / {maximum}")
+            else:
+                self.volume_label.configure(
+                    text="Volume status unavailable (slider range 0-15)"
+                )
 
     def selected_phone(self):
         serial = self.device_var.get()
@@ -539,40 +1053,314 @@ class ControlPanel:
     def scroll_down(self):
         self.scroll("down")
 
+    def browse_phone_path(self, title, mode):
+        serial = self.selected_phone()
+        if not serial:
+            return None
+        dialog = tk.Toplevel(self.root)
+        dialog.title(title)
+        dialog.transient(self.root)
+        dialog.geometry("520x440")
+        dialog.minsize(360, 280)
+        dialog.grab_set()
+        path_var = tk.StringVar(value="/sdcard")
+        top = tk.Frame(dialog)
+        top.pack(fill="x", padx=10, pady=10)
+        path_entry = tk.Entry(top, textvariable=path_var)
+        path_entry.pack(side="left", fill="x", expand=True)
+        listing = tk.Listbox(dialog, exportselection=False)
+        listing.pack(fill="both", expand=True, padx=10, pady=(0, 8))
+        buttons = tk.Frame(dialog)
+        buttons.pack(fill="x", padx=10, pady=(0, 10))
+        result = []
+        entries = []
+
+        def show_directory(path):
+            path = path.strip()
+            if not path.startswith("/") or "\n" in path or "\r" in path:
+                messagebox.showerror(
+                    title, "Phone folders must use an absolute path.",
+                    parent=dialog,
+                )
+                return
+            try:
+                output = self.run_adb(
+                    serial, "shell", f"ls -1Ap -- {shlex.quote(path)}", timeout=15
+                ).stdout
+            except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+                self.report_phone_error("Browse phone files", error)
+                return
+            normalized = path.rstrip("/") or "/"
+            path_var.set(normalized)
+            listing.delete(0, "end")
+            entries.clear()
+            for name in output.splitlines():
+                if not name or name in {".", "../"}:
+                    continue
+                is_directory = name.endswith("/")
+                clean_name = name.rstrip("/")
+                if clean_name in {".", ".."}:
+                    continue
+                entries.append((clean_name, is_directory))
+                listing.insert("end", f"[Folder] {clean_name}" if is_directory else clean_name)
+
+        def navigate(_event=None):
+            selection = listing.curselection()
+            if not selection:
+                return
+            name, is_directory = entries[selection[0]]
+            if is_directory:
+                parent_path = path_var.get().rstrip("/")
+                show_directory(f"{parent_path}/{name}")
+            elif mode in {"file", "item"}:
+                parent_path = path_var.get().rstrip("/")
+                remote_path = f"{parent_path}/{name}" if parent_path else f"/{name}"
+                result.append((remote_path, False) if mode == "item" else remote_path)
+                dialog.destroy()
+
+        def go_up():
+            path = path_var.get().rstrip("/")
+            show_directory(path.rsplit("/", 1)[0] or "/")
+
+        def accept():
+            path = path_var.get().strip()
+            if mode == "directory":
+                result.append(path.rstrip("/") or "/")
+                dialog.destroy()
+                return
+            selection = listing.curselection()
+            if not selection:
+                return
+            name, is_directory = entries[selection[0]]
+            if is_directory and mode != "item":
+                return
+            parent_path = path.rstrip("/")
+            remote_path = f"{parent_path}/{name}" if parent_path else f"/{name}"
+            result.append(
+                (remote_path, is_directory) if mode == "item" else remote_path
+            )
+            dialog.destroy()
+
+        tk.Button(top, text="Go", command=lambda: show_directory(path_var.get())).pack(
+            side="left", padx=(6, 0)
+        )
+        tk.Button(buttons, text="Up one folder", command=go_up).pack(side="left")
+        tk.Button(buttons, text="Cancel", command=dialog.destroy).pack(side="right")
+        tk.Button(
+            buttons,
+            text=(
+                "Use current folder"
+                if mode == "directory"
+                else "Select file or folder"
+                if mode == "item"
+                else "Select file"
+            ),
+            command=accept,
+        ).pack(side="right", padx=(0, 8))
+        path_entry.bind("<Return>", lambda _event: show_directory(path_var.get()))
+        listing.bind("<Double-Button-1>", navigate)
+        show_directory(path_var.get())
+        self.root.wait_window(dialog)
+        return result[0] if result else None
+
+    def browse_phone_files(self):
+        selected = self.browse_phone_path("Browse phone files", "item")
+        if selected:
+            remote_path, is_directory = selected
+            kind = "folder" if is_directory else "file"
+            self.phone_action_status.configure(
+                text=f"Selected phone {kind}: {remote_path}"
+            )
+
+    def browse_local_path(self, title, initialdir=None):
+        current_path = Path(initialdir or Path.home()).expanduser()
+        if not current_path.is_dir():
+            current_path = Path.home()
+        dialog = tk.Toplevel(self.root)
+        dialog.title(title)
+        dialog.transient(self.root)
+        dialog.geometry("560x460")
+        dialog.minsize(380, 300)
+        dialog.grab_set()
+        path_var = tk.StringVar(value=str(current_path))
+        top = tk.Frame(dialog)
+        top.pack(fill="x", padx=10, pady=10)
+        path_entry = tk.Entry(top, textvariable=path_var)
+        path_entry.pack(side="left", fill="x", expand=True)
+        listing = tk.Listbox(dialog, exportselection=False)
+        listing.pack(fill="both", expand=True, padx=10, pady=(0, 8))
+        buttons = tk.Frame(dialog)
+        buttons.pack(fill="x", padx=10, pady=(0, 10))
+        result = []
+        entries = []
+
+        def show_directory(path):
+            candidate = Path(path).expanduser()
+            try:
+                children = list(candidate.iterdir())
+            except (OSError, ValueError) as error:
+                messagebox.showerror(
+                    title, f"Could not list this computer folder:\n{error}",
+                    parent=dialog,
+                )
+                return
+            if not candidate.is_dir():
+                messagebox.showerror(
+                    title, f"This is not a folder:\n{candidate}", parent=dialog
+                )
+                return
+            path_var.set(str(candidate.resolve()))
+            children.sort(key=lambda child: (not child.is_dir(), child.name.casefold()))
+            listing.delete(0, "end")
+            entries.clear()
+            for child in children:
+                is_directory = child.is_dir()
+                entries.append((child, is_directory))
+                prefix = "[Folder]" if is_directory else "[File]"
+                listing.insert("end", f"{prefix} {child.name}")
+
+        def navigate(_event=None):
+            selection = listing.curselection()
+            if not selection:
+                return
+            child, is_directory = entries[selection[0]]
+            if is_directory:
+                show_directory(child)
+            else:
+                result.append(child)
+                dialog.destroy()
+
+        def go_up():
+            current = Path(path_var.get()).expanduser()
+            parent = current.parent
+            if parent != current:
+                show_directory(parent)
+
+        def select_item():
+            selection = listing.curselection()
+            if not selection:
+                return
+            child, _is_directory = entries[selection[0]]
+            result.append(child)
+            dialog.destroy()
+
+        tk.Button(top, text="Go", command=lambda: show_directory(path_var.get())).pack(
+            side="left", padx=(6, 0)
+        )
+        tk.Button(buttons, text="Up one folder", command=go_up).pack(side="left")
+        tk.Button(buttons, text="Cancel", command=dialog.destroy).pack(side="right")
+        tk.Button(
+            buttons, text="Select file or folder", command=select_item
+        ).pack(side="right", padx=(0, 8))
+        path_entry.bind("<Return>", lambda _event: show_directory(path_var.get()))
+        listing.bind("<Double-Button-1>", navigate)
+        show_directory(current_path)
+        self.root.wait_window(dialog)
+        return result[0] if result else None
+
+    def run_transfer(self, serial, operation, source, destination, timeout=180):
+        command = [ADB, "-s", serial, operation, source, destination]
+        self.transfer_progress.configure(value=0)
+        self.transfer_status.configure(text=f"{operation.title()} in progress...")
+        self.transfer_progress.configure(mode="indeterminate")
+        self.transfer_progress.start(12)
+        self.root.update_idletasks()
+        try:
+            process = subprocess.Popen(
+                command,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+            )
+        except OSError as error:
+            self.transfer_status.configure(text=f"Could not start {operation}: {error}")
+            self.transfer_progress.stop()
+            self.transfer_progress.configure(mode="determinate")
+            raise
+        try:
+            output = bytearray()
+            deadline = time.monotonic() + timeout
+            stream = process.stdout
+            if stream is None:
+                raise OSError("Could not read ADB transfer output.")
+            while True:
+                if time.monotonic() > deadline:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait()
+                    self.transfer_status.configure(
+                        text=f"{operation.title()} timed out."
+                    )
+                    raise subprocess.TimeoutExpired(command, timeout)
+                readable, _, _ = select.select([stream], [], [], 0.15)
+                if readable:
+                    chunk = os.read(stream.fileno(), 4096)
+                    if not chunk:
+                        break
+                    output.extend(chunk)
+                elif process.poll() is not None:
+                    break
+            remainder = stream.read()
+            if remainder:
+                output.extend(remainder)
+            return_code = process.wait(timeout=5)
+            details = output.decode(errors="replace").strip()
+            if return_code:
+                self.transfer_status.configure(
+                    text=f"{operation.title()} failed (exit code {return_code})."
+                )
+                raise subprocess.CalledProcessError(
+                    return_code, command, output=details, stderr=details
+                )
+            self.transfer_progress.configure(value=100)
+            self.transfer_status.configure(text=f"{operation.title()} complete.")
+            return details
+        finally:
+            self.transfer_progress.stop()
+            self.transfer_progress.configure(mode="determinate")
+
     def pull_file(self):
         serial = self.selected_phone()
         if not serial:
             return
-        remote_path = simpledialog.askstring(
-            "Pull file from phone",
-            "Absolute phone path (for example /sdcard/Download/file.pdf):",
-            parent=self.root,
+        selected = self.browse_phone_path(
+            "Choose phone file or folder to pull", "item"
         )
-        if not remote_path:
+        if not selected:
             return
-        if not remote_path.startswith("/") or "\n" in remote_path or "\r" in remote_path:
-            messagebox.showerror(
-                "Pull file from phone",
-                "Enter an absolute phone path without line breaks.",
+        remote_path, is_directory = selected
+        if is_directory:
+            local_path = filedialog.askdirectory(
                 parent=self.root,
+                title="Choose computer folder to receive this phone folder",
+                initialdir=str(Path.home()),
+                mustexist=True,
             )
-            return
-        local_path = filedialog.asksaveasfilename(
-            parent=self.root,
-            title="Save file on this computer",
-            initialfile=Path(remote_path).name,
-        )
+            history_path = str(Path(local_path) / Path(remote_path).name) if local_path else ""
+        else:
+            local_path = filedialog.asksaveasfilename(
+                parent=self.root,
+                title="Save file on this computer",
+                initialfile=Path(remote_path).name,
+            )
+            history_path = local_path
         if not local_path:
             return
         try:
-            self.run_adb(
-                serial, "pull", remote_path, local_path, timeout=120
+            self.run_transfer(
+                serial, "pull", remote_path, local_path,
+                timeout=900 if is_directory else 180,
             )
         except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
             self.report_phone_error("Pull file", error)
         else:
+            self.add_history_entry(
+                "pull", history_path, f"{remote_path} from {serial}"
+            )
             self.phone_action_status.configure(
-                text=f"Pulled {remote_path} to {local_path}."
+                text=f"Pulled phone item {remote_path} to {local_path}."
             )
 
     def install_apk(self):
@@ -727,6 +1515,48 @@ class ControlPanel:
             key=lambda app: (app.label.casefold(), app.package.casefold()),
         )
 
+    def app_metadata(self, serial, package):
+        cache_key = (serial, package)
+        cached = self.app_metadata_cache.get(cache_key)
+        if cached is not None:
+            return cached
+        if not AAPT:
+            raise RuntimeError("Install the optional Android aapt utility to read app labels and icons.")
+        paths = self.run_adb(
+            serial, "shell", "pm", "path", package, timeout=15
+        ).stdout.splitlines()
+        apk_paths = [
+            line.removeprefix("package:").strip()
+            for line in paths
+            if line.startswith("package:/")
+        ]
+        if not apk_paths:
+            raise RuntimeError(f"Android did not return an APK path for {package}.")
+        with tempfile.TemporaryDirectory(prefix="cam-rec-app-") as directory:
+            apk_file = Path(directory) / "base.apk"
+            self.run_adb(
+                serial, "pull", apk_paths[0], str(apk_file), timeout=90
+            )
+            result = subprocess.run(
+                [AAPT, "dump", "badging", str(apk_file)],
+                check=True, capture_output=True, text=True, timeout=30,
+            )
+            label_match = re.search(
+                r"^application-label:'([^']*)'", result.stdout, re.MULTILINE
+            )
+            icons = re.findall(
+                r"^application-icon-(\d+):'([^']+)'", result.stdout, re.MULTILINE
+            )
+            icon_data = None
+            if icons:
+                icon_path = max(icons, key=lambda item: int(item[0]))[1]
+                with zipfile.ZipFile(apk_file) as apk:
+                    icon_data = apk.read(icon_path)
+        label = label_match.group(1) if label_match else self.friendly_app_name(package)
+        metadata = (label, icon_data)
+        self.app_metadata_cache[cache_key] = metadata
+        return metadata
+
     def list_user_apps(self, serial):
         return self.list_apps(serial)
 
@@ -800,6 +1630,7 @@ class ControlPanel:
         scrollbar.configure(command=app_list.yview)
         selected = []
         visible_apps = []
+        favorite_button = None
 
         def filter_apps(*args):
             _ = args
@@ -816,6 +1647,57 @@ class ControlPanel:
             if visible_apps:
                 app_list.selection_set(0)
 
+        preview = tk.Frame(dialog)
+        preview.pack(fill="x", padx=12, pady=(4, 0))
+        preview_icon = tk.Label(preview, text="App icon")
+        preview_icon.pack(side="left", padx=(0, 8))
+        preview_text = tk.Label(
+            preview, text="Select an app, then load its installed name and icon.",
+            anchor="w", justify="left",
+        )
+        preview_text.pack(side="left", fill="x", expand=True)
+        preview_image = []
+
+        def load_selected_metadata():
+            selection = app_list.curselection()
+            if not selection:
+                return
+            index = selection[0]
+            app = visible_apps[index]
+            try:
+                exact_label, icon_data = self.app_metadata(serial, app.package)
+                photo = (
+                    tk.PhotoImage(data=base64.b64encode(icon_data).decode("ascii"))
+                    if icon_data else None
+                )
+            except (
+                OSError, RuntimeError, KeyError, zipfile.BadZipFile,
+                tk.TclError, subprocess.CalledProcessError,
+                subprocess.TimeoutExpired,
+            ) as error:
+                preview_text.configure(text=f"App metadata unavailable: {error}")
+                return
+            system_suffix = " (system)" if app.label.endswith(" (system)") else ""
+            updated = AppChoice(
+                exact_label + system_suffix, app.package, app.component
+            )
+            visible_apps[index] = updated
+            for app_index, listed_app in enumerate(apps):
+                if listed_app.package == app.package:
+                    apps[app_index] = updated
+                    break
+            app_list.delete(index)
+            app_list.insert(index, updated.label)
+            app_list.selection_set(index)
+            preview_text.configure(text=f"{exact_label}\n{app.package}")
+            preview_icon.configure(image=photo, text="" if photo else "No icon")
+            preview_image[:] = [photo] if photo else []
+            if app.package in self.favorites:
+                self.favorites[app.package] = exact_label
+                self.save_state()
+                self.refresh_favorites()
+            update_favorite_button()
+
         def accept(_event=None):
             if _event is not None and _event.widget not in (app_list, search):
                 return
@@ -824,13 +1706,34 @@ class ControlPanel:
                 selected.append(visible_apps[selection[0]])
                 dialog.destroy()
 
+        def update_favorite_button(_event=None):
+            selection = app_list.curselection()
+            if selection and favorite_button is not None:
+                app = visible_apps[selection[0]]
+                label = "Unpin favorite" if app.package in self.favorites else "Pin favorite"
+                favorite_button.configure(text=label)
+
+        def toggle_selected_favorite():
+            selection = app_list.curselection()
+            if selection:
+                self.toggle_favorite(visible_apps[selection[0]])
+                update_favorite_button()
+
         search_var.trace_add("write", filter_apps)
         app_list.bind("<Double-Button-1>", accept)
+        app_list.bind("<<ListboxSelect>>", update_favorite_button)
         search.bind("<Return>", lambda event: accept(event))
         filter_apps()
 
         buttons = tk.Frame(dialog)
         buttons.pack(fill="x", padx=12, pady=(4, 12))
+        favorite_button = tk.Button(
+            buttons, text="Pin favorite", command=toggle_selected_favorite
+        )
+        favorite_button.pack(side="left")
+        tk.Button(
+            buttons, text="Load name & icon", command=load_selected_metadata
+        ).pack(side="left", padx=(6, 0))
         tk.Button(buttons, text="Cancel", command=dialog.destroy).pack(side="right")
         tk.Button(buttons, text="Select", command=accept).pack(
             side="right", padx=(0, 8)
@@ -943,6 +1846,46 @@ class ControlPanel:
             self.report_phone_error("Open Settings", error)
         else:
             self.phone_action_status.configure(text="Opened Android Settings.")
+
+    def launch_scrcpy(self):
+        serial = self.selected_phone()
+        if not serial:
+            return
+        scrcpy = shutil.which("scrcpy")
+        if not scrcpy:
+            messagebox.showerror(
+                "Launch scrcpy",
+                "scrcpy is not installed. Install it from your Linux distribution's package manager.",
+                parent=self.root,
+            )
+            return
+        try:
+            process = subprocess.Popen(
+                [scrcpy, "-s", serial], start_new_session=True,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+        except OSError as error:
+            messagebox.showerror(
+                "Launch scrcpy", f"Could not launch scrcpy:\n{error}",
+                parent=self.root,
+            )
+        else:
+            self.phone_action_status.configure(text=f"Starting scrcpy for {serial}...")
+            self.root.after(1200, self.check_scrcpy_startup, process, serial)
+
+    def check_scrcpy_startup(self, process, serial):
+        return_code = process.poll()
+        if return_code is None:
+            self.phone_action_status.configure(
+                text=f"scrcpy is running for {serial}. Close its window to end mirroring."
+            )
+        else:
+            self.phone_action_status.configure(
+                text=(
+                    f"scrcpy exited during startup (code {return_code}). "
+                    "Check that the phone is authorized and scrcpy supports it."
+                )
+            )
 
     def lock_screen(self):
         serial = self.selected_phone()
@@ -1077,26 +2020,43 @@ class ControlPanel:
                 text=f"Display set to {direction}; automatic rotation is off."
             )
 
+    @staticmethod
+    def normalize_web_input(address):
+        address = address.strip()
+        domain = re.sub(r"\s*\.\s*", ".", address)
+        parsed = urlparse(address)
+        if parsed.scheme:
+            if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+                raise ValueError("Only complete HTTP or HTTPS addresses are supported.")
+            url = address
+        elif re.fullmatch(
+            r"(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+"
+            r"[A-Za-z]{2,}(?::\d{1,5})?(?:/[^\s]*)?",
+            domain,
+        ):
+            url = f"https://{domain}"
+        else:
+            url = f"https://www.google.com/search?{urlencode({'q': address})}"
+        return quote(url, safe=":/?#[]@!$&'()*+,;=%")
+
     def open_url(self):
         serial = self.selected_phone()
         if not serial:
             return
-        url = simpledialog.askstring(
-            "Open URL on phone",
-            "Enter an HTTP or HTTPS address:",
+        address = simpledialog.askstring(
+            "Open website or search on phone",
+            "Enter a URL, domain (example.com), or search terms:",
             parent=self.root,
         )
-        if not url:
+        if not address:
             return
-        parsed = urlparse(url)
-        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        try:
+            url = self.normalize_web_input(address)
+        except ValueError as error:
             messagebox.showerror(
-                "Open URL on phone",
-                "Enter a complete http:// or https:// address.",
-                parent=self.root,
+                "Open website or search", str(error), parent=self.root
             )
             return
-        url = quote(url, safe=":/?#[]@!$&'()*+,;=%")
         try:
             self.run_adb(
                 serial,
@@ -1107,7 +2067,9 @@ class ControlPanel:
         except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
             self.report_phone_error("Open URL", error)
         else:
-            self.phone_action_status.configure(text=f"Opened URL on {serial}.")
+            self.phone_action_status.configure(
+                text=f"Opened website/search on {serial}: {url}"
+            )
 
     def send_text(self, serial, text):
         if not text:
@@ -1167,60 +2129,40 @@ class ControlPanel:
         serial = self.selected_phone()
         if not serial:
             return
-        local_path = filedialog.askopenfilename(
-            parent=self.root,
-            title="Choose file to send to phone",
-        )
+        local_path = self.browse_local_path("Choose computer file or folder to send")
         if not local_path:
             return
-        remote_dir = simpledialog.askstring(
-            "Send file to phone",
-            "Destination folder on phone:",
-            initialvalue="/sdcard/Download/",
-            parent=self.root,
+        remote_dir = self.browse_phone_path(
+            "Choose destination folder on phone", "directory"
         )
         if not remote_dir:
             return
-        if not remote_dir.startswith("/") or "\n" in remote_dir or "\r" in remote_dir:
-            messagebox.showerror(
-                "Send file to phone",
-                "Destination must be an absolute phone path without line breaks.",
-                parent=self.root,
-            )
-            return
         if not messagebox.askyesno(
             "Confirm file transfer",
-            f"Send {Path(local_path).name} to {remote_dir} on {serial}?",
+            f"Send {local_path.name} to {remote_dir} on {serial}?",
             parent=self.root,
         ):
             return
         try:
-            self.run_adb(serial, "push", local_path, remote_dir, timeout=180)
+            self.run_transfer(
+                serial, "push", str(local_path), remote_dir, timeout=900
+            )
         except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
             self.report_phone_error("Send file", error)
         else:
+            self.add_history_entry(
+                "push", local_path, f"sent to {remote_dir} on {serial}"
+            )
             self.phone_action_status.configure(
-                text=f"Sent {Path(local_path).name} to {remote_dir}."
+                text=f"Sent {local_path.name} to {remote_dir}."
             )
 
     def open_phone_file(self):
         serial = self.selected_phone()
         if not serial:
             return
-        remote_path = simpledialog.askstring(
-            "Open file on phone",
-            "Absolute phone file path:",
-            initialvalue="/sdcard/Download/",
-            parent=self.root,
-        )
+        remote_path = self.browse_phone_path("Choose phone file to open", "file")
         if not remote_path:
-            return
-        if not remote_path.startswith("/") or "\n" in remote_path or "\r" in remote_path:
-            messagebox.showerror(
-                "Open file on phone",
-                "Enter an absolute phone path without line breaks.",
-                parent=self.root,
-            )
             return
         uri = "file://" + quote(remote_path, safe="/:@")
         try:
@@ -1345,6 +2287,7 @@ class ControlPanel:
         except OSError as error:
             self.report_phone_error("Screenshot", error)
         else:
+            self.add_history_entry("screenshot", local_path, f"captured from {serial}")
             self.phone_action_status.configure(text=f"Screenshot saved to {local_path}.")
 
     def toggle_screen_recording(self):
@@ -1426,7 +2369,7 @@ class ControlPanel:
                     break
             else:
                 raise TimeoutError("Phone screen recorder did not stop in time.")
-            self.run_adb(serial, "pull", remote_path, local_path, timeout=120)
+            self.run_transfer(serial, "pull", remote_path, local_path, timeout=180)
         except (
             OSError,
             TimeoutError,
@@ -1435,6 +2378,9 @@ class ControlPanel:
         ) as error:
             self.report_phone_error("Stop/save screen recording", error)
             return
+        self.add_history_entry(
+            "recording", local_path, f"recorded from {serial}"
+        )
         try:
             self.run_adb(serial, "shell", "rm", "--", remote_path, timeout=8)
         except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:

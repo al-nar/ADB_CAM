@@ -88,11 +88,9 @@ shortcut beside each one. The panel opens centered, uses 8 or 10 columns for
 phone keys on wider displays, and keeps standard window controls for moving,
 resizing, minimizing, and maximizing. On narrow displays it uses fewer columns
 and scrolls vertically; use the scrollbar or mouse wheel to reach every
-control. Phone controls are grouped into Keys & scrolling, Apps, Files &
-capture, and Phone settings tabs. Choose the authorized phone from the
-Selected phone menu; status and action results appear below the tabs. The panel
-controls recording and the camera preview; it does not provide general phone
-touch control.
+control. Phone controls are grouped into Dashboard, Keys & scrolling, Apps,
+Files & capture, and Phone settings tabs. Choose the authorized phone from the
+Selected phone menu; status and action results appear below the tabs.
 To send individual Android key events, install `adb`, connect the phone over
 USB, enable USB debugging, and approve the computer on the phone. Open the
 panel and choose the authorized phone; each button sends one event only when
@@ -105,33 +103,52 @@ PIN/password or biometrics, then press **Refresh phones**. The **Wake screen
 (unlock on phone)** button can wake a sleeping display but does not bypass its
 lock. CAM_REC does not ask for or send lock-screen credentials.
 
-Phone actions include scrolling, pulling or sending files, installing a
-selected local APK, opening apps, force-stopping or uninstalling apps, taking a
-screenshot, and recording the phone screen (up to 180 seconds). Open,
-force-stop, and uninstall use searchable app lists with friendly names rather
-than package IDs. Open app includes system/preinstalled apps as well as
-user-installed apps, and lists only apps Android reports as having a launcher
-screen. It starts the selected launcher activity directly, avoiding background
-services and packages that cannot be opened as apps.
+Phone actions include refreshing the phone-screen preview and tapping or
+dragging on it to send a tap/swipe, scrolling, browsing phone and computer
+folders in selectable lists, pulling or sending individual files or complete
+folders, installing a selected local APK, opening apps, force-stopping or
+uninstalling apps, taking a screenshot, and recording the phone screen (up to
+180 seconds). In either file browser, double-click folders to navigate, or
+select a file/folder and click **Select file or folder**. Pulling a phone folder
+copies it into the chosen computer folder; sending a computer folder copies it
+into the selected phone folder, including its contents.
+Open, force-stop, and
+uninstall use searchable app lists with friendly names rather than package
+IDs. Open app includes system/preinstalled apps as well as user-installed
+apps, and lists only apps Android reports as having a launcher screen. It
+starts the selected launcher activity directly, avoiding background services
+and packages that cannot be opened as apps. Use **Load name & icon** in an app
+picker to read the installed app's label and launcher icon from its APK; this
+requires the optional `aapt` utility and temporarily pulls that APK to the PC
+while extracting metadata; the temporary APK is deleted immediately afterward.
 Force-stop and uninstall remain limited to user-installed apps. App names are
-inferred from Android package identifiers, so some may be approximate. APK
-installation uses a local file picker and shows the app label when the optional
-`aapt` utility is installed. In the file picker, open folders or type a path in
-the Directory field to browse anywhere on the computer; choose **All files** if
-the APK is not shown by the APK-only filter.
+inferred from Android package identifiers until their installed metadata is
+loaded, so some may initially be approximate. Pin apps from the app picker;
+favorites persist on this computer and can be launched from the Dashboard.
+APK installation uses a local file picker and shows the app label when the
+optional `aapt` utility is installed. In the file picker, open folders or type
+a path in the Directory field to browse anywhere on the computer; choose **All
+files** if the APK is not shown by the APK-only filter.
 
-Other actions open Settings or a URL/file, lock or wake the screen, adjust
-brightness, rotate the display, type text into the focused phone field, send PC
-clipboard text after confirmation, reboot normally or into recovery after
-confirmation, or show basic device information. Recovery mode leaves Android;
+The Dashboard shows the selected phone's model, Android version, battery,
+storage, and connection status. Phone settings include media-volume and
+manual-brightness sliders; brightness may ask to turn off automatic
+brightness. Quick Settings and the notification shade can be opened from the
+PC, and **Launch scrcpy screen mirror** starts the installed `scrcpy` app for
+live interactive mirroring. Other actions open Settings, a URL, a bare domain
+(for example `google.com`), or a Google search for ordinary text; lock or wake
+the screen; rotate the display; type text into the focused phone field; send
+PC clipboard text after confirmation; reboot normally or into recovery after
+confirmation; or show basic device information. Recovery mode leaves Android;
 use the phone's hardware controls to return to normal startup, and do not choose
 a factory reset or data wipe unless you intend to erase the phone. Rotation can
 turn off automatic rotation, and brightness controls may switch the phone to
-manual brightness after confirmation. Phone screen recordings can be stopped
-and saved to the computer; closing the panel asks before stopping and saving.
-File transfers and device actions run only when clicked. These controls do not
-capture or log computer keystrokes. For full interactive screen mirroring, use
-`scrcpy` separately.
+manual brightness after confirmation. Transfer progress, transfers,
+screenshots, and recordings appear in the recent-files list, which can reopen
+saved local files. Favorites and recent-file history are stored in
+`~/.config/cam-rec/control-state.json`. Closing the panel asks before stopping
+and saving a recording. File transfers and device actions run only when
+clicked. These controls do not capture or log computer keystrokes.
 
 The recorder depends on `bash`, `python3` with Tkinter, `ffmpeg`, and a Linux
 desktop session. FFmpeg must include its `x11grab` input and `libx264` encoder.
