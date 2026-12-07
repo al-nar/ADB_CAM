@@ -1068,8 +1068,15 @@ class ControlPanel:
         top.pack(fill="x", padx=10, pady=10)
         path_entry = tk.Entry(top, textvariable=path_var)
         path_entry.pack(side="left", fill="x", expand=True)
-        listing = tk.Listbox(dialog, exportselection=False)
-        listing.pack(fill="both", expand=True, padx=10, pady=(0, 8))
+        list_frame = tk.Frame(dialog)
+        list_frame.pack(fill="both", expand=True, padx=10, pady=(0, 8))
+        listing = tk.Listbox(list_frame, exportselection=False)
+        listing_scrollbar = tk.Scrollbar(
+            list_frame, orient="vertical", command=listing.yview
+        )
+        listing.configure(yscrollcommand=listing_scrollbar.set)
+        listing.pack(side="left", fill="both", expand=True)
+        listing_scrollbar.pack(side="right", fill="y")
         buttons = tk.Frame(dialog)
         buttons.pack(fill="x", padx=10, pady=(0, 10))
         result = []
@@ -1085,8 +1092,21 @@ class ControlPanel:
                 return
             try:
                 output = self.run_adb(
-                    serial, "shell", f"ls -1Ap -- {shlex.quote(path)}", timeout=15
+                    serial,
+                    "shell",
+                    f"ls -1p {shlex.quote(path)} 2>/dev/null",
+                    timeout=15,
                 ).stdout
+                if not output.strip():
+                    q = shlex.quote(path)
+                    output = self.run_adb(
+                        serial,
+                        "shell",
+                        f"for f in {q}/* {q}/.[!.]* {q}/..?*; do "
+                        "[ -e \"$f\" ] || [ -L \"$f\" ] || continue; "
+                        "n=${{f##*/}}; [ -d \"$f\" ] && n=\"$n/\"; printf '%s\\n' \"$n\"; done",
+                        timeout=15,
+                    ).stdout
             except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
                 self.report_phone_error("Browse phone files", error)
                 return
@@ -1094,8 +1114,9 @@ class ControlPanel:
             path_var.set(normalized)
             listing.delete(0, "end")
             entries.clear()
-            for name in output.splitlines():
-                if not name or name in {".", "../"}:
+            for name in output.replace("\r", "").splitlines():
+                name = name.strip()
+                if not name or name in {".", "..", "./", "../"}:
                     continue
                 is_directory = name.endswith("/")
                 clean_name = name.rstrip("/")
@@ -1157,8 +1178,26 @@ class ControlPanel:
             ),
             command=accept,
         ).pack(side="right", padx=(0, 8))
+
+        def listbox_mousewheel(event):
+            if getattr(event, "num", None) == 4:
+                listing.yview_scroll(-3, "units")
+            elif getattr(event, "num", None) == 5:
+                listing.yview_scroll(3, "units")
+            else:
+                listing.yview_scroll(-1 if event.delta > 0 else 1, "units")
+            return "break"
+
         path_entry.bind("<Return>", lambda _event: show_directory(path_var.get()))
+        listing.bind("<Return>", navigate)
         listing.bind("<Double-Button-1>", navigate)
+        listing.bind("<MouseWheel>", listbox_mousewheel)
+        listing.bind("<Button-4>", listbox_mousewheel)
+        listing.bind("<Button-5>", listbox_mousewheel)
+        listing.bind(
+            "<Return>",
+            (lambda _event: accept()) if mode == "directory" else navigate,
+        )
         show_directory(path_var.get())
         self.root.wait_window(dialog)
         return result[0] if result else None
@@ -1187,8 +1226,15 @@ class ControlPanel:
         top.pack(fill="x", padx=10, pady=10)
         path_entry = tk.Entry(top, textvariable=path_var)
         path_entry.pack(side="left", fill="x", expand=True)
-        listing = tk.Listbox(dialog, exportselection=False)
-        listing.pack(fill="both", expand=True, padx=10, pady=(0, 8))
+        list_frame = tk.Frame(dialog)
+        list_frame.pack(fill="both", expand=True, padx=10, pady=(0, 8))
+        listing = tk.Listbox(list_frame, exportselection=False)
+        listing_scrollbar = tk.Scrollbar(
+            list_frame, orient="vertical", command=listing.yview
+        )
+        listing.configure(yscrollcommand=listing_scrollbar.set)
+        listing.pack(side="left", fill="both", expand=True)
+        listing_scrollbar.pack(side="right", fill="y")
         buttons = tk.Frame(dialog)
         buttons.pack(fill="x", padx=10, pady=(0, 10))
         result = []
@@ -1252,8 +1298,21 @@ class ControlPanel:
         tk.Button(
             buttons, text="Select file or folder", command=select_item
         ).pack(side="right", padx=(0, 8))
+        def listbox_mousewheel(event):
+            if getattr(event, "num", None) == 4:
+                listing.yview_scroll(-3, "units")
+            elif getattr(event, "num", None) == 5:
+                listing.yview_scroll(3, "units")
+            else:
+                listing.yview_scroll(-1 if event.delta > 0 else 1, "units")
+            return "break"
+
         path_entry.bind("<Return>", lambda _event: show_directory(path_var.get()))
+        listing.bind("<Return>", navigate)
         listing.bind("<Double-Button-1>", navigate)
+        listing.bind("<MouseWheel>", listbox_mousewheel)
+        listing.bind("<Button-4>", listbox_mousewheel)
+        listing.bind("<Button-5>", listbox_mousewheel)
         show_directory(current_path)
         self.root.wait_window(dialog)
         return result[0] if result else None
