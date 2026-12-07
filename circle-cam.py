@@ -240,7 +240,7 @@ class CircleCam(Gtk.Window):
             surf = self.surface
             if surf:
                 w, h = surf.get_width(), surf.get_height()
-                scale = min(W / w, H / h) * self.zoom   # fit the picture (keeping its shape), then zoom
+                scale = max(W / w, H / h) * self.zoom   # fill the window, cropping excess, then zoom
                 cr.translate(W / 2, H / 2)
                 cr.scale(scale, scale)
                 cr.translate(-w / 2, -h / 2)
