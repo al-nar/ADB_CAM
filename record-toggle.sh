@@ -1314,8 +1314,13 @@ layout)
     ;;
 
 update)
+    notify_update_result() {
+        notify-send -t 5000 "$1" "$2" >/dev/null 2>&1 || true
+    }
+
     if ! command -v git >/dev/null 2>&1; then
         echo "Cannot update: git is not installed." >&2
+        notify_update_result "ADB CAM update" "Update unavailable: git is not installed."
         exit 1
     fi
 
@@ -1325,6 +1330,7 @@ update)
 
     if ! git clone --quiet --depth 1 --branch main "$remote_url" "$temp_dir/repo"; then
         echo "Could not fetch updates from GitHub." >&2
+        notify_update_result "ADB CAM update" "Could not fetch updates from GitHub."
         exit 1
     fi
 
@@ -1342,13 +1348,16 @@ update)
 
     if [ "$changed" -eq 0 ]; then
         echo "adb cam is up to date"
+        notify_update_result "ADB CAM update" "adb cam is up to date"
         exit 0
     fi
 
     if bash "$temp_dir/repo/install.sh"; then
         echo "adb cam updated successfully"
+        notify_update_result "ADB CAM update" "adb cam updated successfully"
     else
         echo "adb cam update failed" >&2
+        notify_update_result "ADB CAM update" "adb cam update failed"
         exit 1
     fi
     ;;
