@@ -116,17 +116,22 @@ services and packages that cannot be opened as apps.
 Force-stop and uninstall remain limited to user-installed apps. App names are
 inferred from Android package identifiers, so some may be approximate. APK
 installation uses a local file picker and shows the app label when the optional
-`aapt` utility is installed.
+`aapt` utility is installed. In the file picker, open folders or type a path in
+the Directory field to browse anywhere on the computer; choose **All files** if
+the APK is not shown by the APK-only filter.
 
 Other actions open Settings or a URL/file, lock or wake the screen, adjust
 brightness, rotate the display, type text into the focused phone field, send PC
-clipboard text after confirmation, reboot after confirmation, or show basic
-device information. Rotation can turn off automatic rotation, and brightness
-controls may switch the phone to manual brightness after confirmation. Phone
-screen recordings can be stopped and saved to the computer; closing the panel
-asks before stopping and saving. File transfers and device actions run only
-when clicked. These controls do not capture or log computer keystrokes. For
-full interactive screen mirroring, use `scrcpy` separately.
+clipboard text after confirmation, reboot normally or into recovery after
+confirmation, or show basic device information. Recovery mode leaves Android;
+use the phone's hardware controls to return to normal startup, and do not choose
+a factory reset or data wipe unless you intend to erase the phone. Rotation can
+turn off automatic rotation, and brightness controls may switch the phone to
+manual brightness after confirmation. Phone screen recordings can be stopped
+and saved to the computer; closing the panel asks before stopping and saving.
+File transfers and device actions run only when clicked. These controls do not
+capture or log computer keystrokes. For full interactive screen mirroring, use
+`scrcpy` separately.
 
 The recorder depends on `bash`, `python3` with Tkinter, `ffmpeg`, and a Linux
 desktop session. FFmpeg must include its `x11grab` input and `libx264` encoder.

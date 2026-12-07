@@ -244,7 +244,8 @@ class ControlPanel:
         )
         self.add_phone_actions(
             apps_tab,
-            "Search installed apps by name, or choose an APK file to install.",
+            "Search installed apps by name. To install an APK, open folders in "
+            "the file picker or choose All files to browse any location.",
             (
                 ("Open app", self.open_app),
                 ("Force-stop app", self.force_stop_app),
@@ -283,6 +284,7 @@ class ControlPanel:
                 ("Type text on phone", self.type_text),
                 ("Send PC clipboard text", self.send_clipboard),
                 ("Reboot phone", self.reboot_phone),
+                ("Reboot to recovery", self.reboot_to_recovery),
                 ("Show phone information", self.show_device_info),
             ),
         )
@@ -579,8 +581,9 @@ class ControlPanel:
             return
         apk_path = filedialog.askopenfilename(
             parent=self.root,
-            title="Choose APK to install",
-            filetypes=[("Android packages", "*.apk"), ("All files", "*.*")],
+            title="Choose APK to install — browse folders or select All files",
+            initialdir=str(Path.home()),
+            filetypes=[("Android packages", "*.apk"), ("All files", "*")],
         )
         if not apk_path:
             return
@@ -1248,6 +1251,32 @@ class ControlPanel:
             self.report_phone_error("Reboot phone", error)
         else:
             self.phone_action_status.configure(text=f"Sent reboot command to {serial}.")
+
+    def reboot_to_recovery(self):
+        serial = self.selected_phone()
+        if not serial:
+            return
+        if not messagebox.askyesno(
+            "Reboot to recovery",
+            f"Restart {serial} into Android recovery mode?\n\n"
+            "The phone will leave Android and may need its hardware buttons "
+            "to return to normal startup. Do not select factory reset or wipe "
+            "data unless you intend to erase the phone.",
+            parent=self.root,
+        ):
+            return
+        try:
+            self.run_adb(serial, "reboot", "recovery", timeout=10)
+        except (
+            OSError,
+            subprocess.CalledProcessError,
+            subprocess.TimeoutExpired,
+        ) as error:
+            self.report_phone_error("Reboot to recovery", error)
+        else:
+            self.phone_action_status.configure(
+                text=f"Sent recovery reboot command to {serial}."
+            )
 
     def show_device_info(self):
         serial = self.selected_phone()
