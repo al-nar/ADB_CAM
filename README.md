@@ -12,16 +12,39 @@ backend with a reduced feature set.
 
 ## Install
 
-Clone this repository, then run:
+On Debian/Ubuntu Linux, install the dependencies, clone the repository, enter
+the cloned directory, and run the installer:
 
 ```bash
+sudo apt update
+sudo apt install git ffmpeg python3 python3-tk python3-gi python3-cairo \
+  gir1.2-gtk-3.0 gir1.2-gstreamer-1.0 gstreamer1.0-plugins-base \
+  gstreamer1.0-plugins-good x11-xserver-utils
+git clone https://github.com/al-nar/ADB_CAM.git
+cd ADB_CAM
 bash install.sh
 ```
+
+For optional Android phone-camera streaming, install `adb` and `scrcpy` too
+(`sudo apt install adb scrcpy` on Debian/Ubuntu).
 
 This installs the commands `record-toggle` and `record-toggleclear` in
 `~/.local/bin` and the helper scripts in
 `${XDG_DATA_HOME:-~/.local/share}/cam-rec`. If `~/.local/bin` is not on your
 `PATH`, the installer prints the line to add to your shell startup file.
+
+### Uninstall on Linux
+
+Stop any active recording, then run the installed uninstaller:
+
+```bash
+"${XDG_DATA_HOME:-$HOME/.local/share}/cam-rec/uninstall.sh"
+```
+
+It removes CAM_REC's installed commands, scripts, desktop entry, and matching
+XFCE shortcuts. It does not remove recordings, dependencies, or unrelated
+shortcuts. You can then remove the cloned `ADB_CAM` directory if you no longer
+need the source checkout.
 
 On native Windows, install Python 3 and FFmpeg with `gdigrab` and `libx264`
 support, then run `powershell -ExecutionPolicy Bypass -File .\install-windows.ps1`.
@@ -29,14 +52,21 @@ Open a new terminal and run `record-toggle start`, `record-toggle pause`, or
 `record-toggle stop`. Windows mode records screen video only; it does not
 include audio, phone-camera input, or Linux desktop hotkeys.
 
+To uninstall on Windows, open **Settings > System > About > Advanced system
+settings > Environment Variables**, remove `%LOCALAPPDATA%\CAM_REC` from your
+user `Path`, then remove that folder. This does not delete recordings or
+Python/FFmpeg.
+
 For WSL, install a Linux distribution with WSLg, then inside that distribution
 install the Linux dependencies and this repository:
 
 ```bash
 sudo apt update
-sudo apt install ffmpeg python3-tk x11-xserver-utils
+sudo apt install git ffmpeg python3 python3-tk python3-gi python3-cairo \
+  gir1.2-gtk-3.0 gir1.2-gstreamer-1.0 gstreamer1.0-plugins-base \
+  gstreamer1.0-plugins-good x11-xserver-utils
 git clone https://github.com/al-nar/ADB_CAM.git
-cd CAM_REC
+cd ADB_CAM
 bash install.sh
 ```
 
@@ -52,6 +82,27 @@ recording, `Ctrl+Shift+P` pauses/resumes, `Ctrl+Shift+S` stops, `Ctrl+Shift+O`
 rotates the camera, `Ctrl+Shift+F` switches circle/fullscreen layout, and
 `Ctrl+Shift+X` switches cameras. The application menu also provides Start,
 Pause/Resume, Stop, Rotate Camera, and Switch Camera Layout actions.
+Press `Ctrl+Shift+D` to open the visible controls panel. It provides buttons for
+the recording and phone-camera preview actions, with a short description and
+shortcut beside each one. The panel controls recording and the camera preview;
+it does not provide general phone touch control.
+To send individual Android key events, install `adb`, connect the phone over
+USB, enable USB debugging, and approve the computer on the phone. Open the
+panel and choose the authorized phone; each button sends one event only when
+you click it. Available keys include Home (3), Back (4), Up (19), Down (20),
+Power/lock (26), L (40), Menu (82), Notifications (83), Enter (66), volume
+buttons, and other navigation keys. Scroll buttons send one visible swipe.
+Power asks for confirmation because it can lock or wake the screen.
+
+The same panel can pull a chosen file from the phone, install a selected APK
+(with confirmation), uninstall an app for the current Android user (with
+package-name validation and confirmation), save a phone screenshot, and start
+or stop a phone screen recording (up to 180 seconds). Screen recordings are
+visible in the panel, can be stopped and saved to the computer, and are not
+left running if you close the panel. File transfer and capture run only when
+you click their buttons. These controls send input to the selected phone; they
+do not capture or log computer keystrokes. For full interactive screen
+mirroring, use `scrcpy` separately.
 
 The recorder depends on `bash`, `python3` with Tkinter, `ffmpeg`, and a Linux
 desktop session. FFmpeg must include its `x11grab` input and `libx264` encoder.
@@ -65,10 +116,42 @@ common package names when something is missing. Phone-camera features additional
 
 ## Behavior and Disclaimer
 
-This project records the screen and audio on the local computer. It contains
-no Git or GitHub integration and does not read Git credentials or push
-repository contents. Optional phone-camera features connect to a phone using
-ADB or to a user-provided stream address.
+CAM_REC is provided for educational, development, and other lawful purposes.
+Use it only on computers, phones, accounts, networks, and recordings that you
+own or are explicitly authorized to access and control. Obtain informed
+permission from everyone whose voice, image, screen, or other personal
+information may be captured, and follow applicable notice and consent
+requirements. Do not use the software for covert surveillance, unauthorized
+access, harassment, or to bypass another person's security or privacy choices.
+
+The visible Android controls send selected ADB commands only after a user
+chooses a connected, authorized device and clicks an action. Actions such as
+installing or uninstalling apps, pulling files, taking screenshots, and
+recording a phone screen can alter or expose data; check the selected device,
+destination, and intended effect before confirming. CAM_REC does not capture
+or log computer keystrokes.
+
+You are responsible for complying with the laws and rules that apply where
+you and affected people are located, including laws concerning computer
+access, privacy, recording, personal data, and intellectual property.
+Unauthorized access or recording may result in criminal or civil liability,
+including fines, imprisonment, damages, or other penalties. The applicable
+offenses, thresholds, and penalties vary by jurisdiction and circumstances;
+this notice does not identify a particular statute or predict a penalty.
+Consult a qualified local lawyer for advice about a specific use.
+
+The software is provided "as is," without warranties to the extent permitted
+by law. To the extent permitted by applicable law, the authors and
+contributors are not responsible for misuse, unauthorized access or
+recording, data loss, device changes, or other consequences arising from use
+of the software. Nothing in this notice excludes or limits liability where
+such exclusion or limitation is prohibited by law. This disclaimer is not
+legal advice and does not grant permission to access or record anything.
+
+CAM_REC records the screen and audio on the local computer. It contains no Git
+or GitHub integration and does not read Git credentials or push repository
+contents. Optional phone-camera features connect to a phone using ADB or to a
+user-provided stream address.
 
 Camera takeover is enabled by default (`CAM_TAKEOVER=1`): when needed, the
 recorder may close local applications using the selected camera, and may
@@ -80,5 +163,6 @@ with appropriate permission.
 
 This description is informational, not a guarantee about GitHub or any other
 platform's automated review or account decisions. A README disclaimer cannot
-prevent an account restriction; follow the platform's rules and review the
-contents of anything before pushing it.
+make otherwise unlawful conduct lawful, eliminate liability, or prevent an
+account restriction. Follow the platform's rules and review the contents of
+anything before pushing it.

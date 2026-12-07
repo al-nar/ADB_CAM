@@ -54,10 +54,12 @@ files=(
     record-toggle.sh
     record-toggleclear.sh
     rec-bar.py
+    rec-controls.py
     rec-panel.py
     rec-ui.py
     rec-dialog.py
     circle-cam.py
+    uninstall.sh
 )
 
 for entry in "${commands[@]}"; do
@@ -94,7 +96,7 @@ Icon=media-record
 Terminal=false
 Type=Application
 Categories=AudioVideo;Recorder;
-Actions=start;pause;stop;rotate;layout;
+Actions=start;pause;stop;rotate;layout;controls;
 
 [Desktop Action start]
 Name=Start Recording
@@ -115,6 +117,10 @@ Exec=$BIN_DIR/record-toggle rotate
 [Desktop Action layout]
 Name=Switch Camera Layout
 Exec=$BIN_DIR/record-toggle layout
+
+[Desktop Action controls]
+Name=Show Controls
+Exec=$DATA_DIR/rec-controls.py
 EOF
 chmod 755 "$APPLICATIONS_DIR/cam-rec.desktop"
 
@@ -122,6 +128,15 @@ if command -v xfconf-query >/dev/null 2>&1; then
     key="<Primary><Shift>R"
     xfconf-query -c xfce4-keyboard-shortcuts -p "/commands/custom/$key" -n -t string -s "$DATA_DIR/record-toggle.sh start" >/dev/null 2>&1 \
         || xfconf-query -c xfce4-keyboard-shortcuts -p "/commands/custom/$key" -s "$DATA_DIR/record-toggle.sh start" >/dev/null 2>&1
+    key="<Primary><Shift>D"
+    property="/commands/custom/$key"
+    existing=$(xfconf-query -c xfce4-keyboard-shortcuts -p "$property" 2>/dev/null || true)
+    if [[ -z "$existing" || "$existing" == "$DATA_DIR/rec-controls.py" ]]; then
+        xfconf-query -c xfce4-keyboard-shortcuts -p "$property" -n -t string -s "$DATA_DIR/rec-controls.py" >/dev/null 2>&1 \
+            || xfconf-query -c xfce4-keyboard-shortcuts -p "$property" -s "$DATA_DIR/rec-controls.py" >/dev/null 2>&1
+    else
+        printf 'Shortcut Ctrl+Shift+D is already assigned; control panel shortcut was not changed.\n' >&2
+    fi
 fi
 
 printf 'Installed commands in %s\n' "$BIN_DIR"
