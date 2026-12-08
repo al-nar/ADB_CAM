@@ -4,6 +4,7 @@ import pathlib
 import subprocess
 import sys
 import threading
+import time
 
 import gi
 
@@ -15,7 +16,9 @@ from gi.repository import Gdk, GLib, Gst, Gtk
 
 APP_NAME = "CAM_REC Phone Mirror"
 MAX_PACKET_SIZE = 8 * 1024 * 1024
+MAX_STATUS_SIZE = 4096
 MAX_TYPED_TEXT_BYTES = 16000
+STATUS_PACKET_MARKER = -1
 
 
 def receive_exact(connection, size):
@@ -40,6 +43,13 @@ class MirrorViewer(Gtk.Window):
         self.drag_origin = None
         self.closed = False
         self.record_process = None
+        self.zoom = 1.0
+        self.current_fps = 0.0
+        self.frames_in_interval = 0
+        self.fps_interval_started = time.monotonic()
+        self.phone_controls_enabled = None
+        self.last_device_status = 0.0
+        self.started_at = time.monotonic()
 
         self.set_default_size(1100, 820)
         self.set_position(Gtk.WindowPosition.CENTER)
@@ -49,6 +59,7 @@ class MirrorViewer(Gtk.Window):
             self.set_icon_from_file(str(icon_path))
         self.connect("destroy", self.on_destroy)
         self.connect("key-press-event", self.on_key_press)
+        self.connect("key-release-event", self.on_key_release)
 
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         root.get_style_context().add_class("mirror-root")
@@ -69,16 +80,28 @@ class MirrorViewer(Gtk.Window):
         fit_button = self.add_tool_button(
             toolbar, "zoom-fit-best-symbolic", "Fit", "Fit the full phone screen", None
         )
-        fit_button.connect("clicked", lambda _button: self.video.queue_draw())
+        fit_button.connect("clicked", lambda _button: self.reset_zoom())
         self.fullscreen_button = self.add_tool_button(
             toolbar, "view-fullscreen-symbolic", "Fullscreen", "Toggle fullscreen", None
         )
         self.fullscreen_button.connect("clicked", self.toggle_fullscreen)
+        self.add_tool_button(toolbar, "zoom-in-symbolic", "+", "Zoom in (Ctrl++)", None).connect(
+            "clicked", lambda _button: self.change_zoom(0.2)
+        )
+        self.add_tool_button(toolbar, "zoom-out-symbolic", "−", "Zoom out (Ctrl+-)", None).connect(
+            "clicked", lambda _button: self.change_zoom(-0.2)
+        )
+        self.zoom_label = Gtk.Label(label="Fit")
+        self.zoom_label.get_style_context().add_class("status")
+        toolbar.pack_start(self.zoom_label, False, False, 0)
 
         self.method_badge = Gtk.Label(label="DIRECT MIRROR")
         self.method_badge.get_style_context().add_class("method-badge")
         toolbar.pack_start(self.method_badge, False, False, 5)
 
+        self.device_status = Gtk.Label(label="Phone status…")
+        self.device_status.get_style_context().add_class("status")
+        toolbar.pack_end(self.device_status, False, False, 6)
         self.status = Gtk.Label(label="Connecting to phone…", xalign=1)
         self.status.get_style_context().add_class("status")
         toolbar.pack_end(self.status, True, True, 6)
@@ -119,31 +142,25 @@ class MirrorViewer(Gtk.Window):
         adb_tools_item = Gtk.MenuItem.new_with_label("Open ADB tools…")
         adb_tools_item.connect("activate", self.open_phone_tools)
         tools_menu.append(adb_tools_item)
+        help_item = Gtk.MenuItem.new_with_label("Connection & controls help")
+        help_item.connect("activate", self.show_help)
+        tools_menu.append(help_item)
         tools_menu.show_all()
         toolbar.pack_end(tools_button, False, False, 2)
 
-        typing_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        typing_bar.set_border_width(7)
-        typing_bar.get_style_context().add_class("typing-bar")
-        root.pack_start(typing_bar, False, False, 0)
-        typing_label = Gtk.Label(label="TYPE")
-        typing_label.get_style_context().add_class("typing-label")
-        typing_bar.pack_start(typing_label, False, False, 2)
-        self.text_input = Gtk.Entry()
-        self.text_input.set_placeholder_text("Tap a phone text field, then type here")
-        self.text_input.set_tooltip_text(
-            "Text is pasted into the currently focused phone field. Press Enter to send."
-        )
-        self.text_input.set_hexpand(True)
-        self.text_input.connect("activate", self.send_typed_text)
-        typing_bar.pack_start(self.text_input, True, True, 0)
-        send_text_button = Gtk.Button.new_with_label("Send")
-        send_text_button.set_tooltip_text("Paste typed text into the focused phone field")
-        send_text_button.connect("clicked", self.send_typed_text)
-        typing_bar.pack_start(send_text_button, False, False, 0)
-
         self.video = Gtk.DrawingArea()
         self.video.set_can_focus(True)
+        self.video.add_events(
+            Gdk.EventMask.KEY_PRESS_MASK | Gdk.EventMask.KEY_RELEASE_MASK
+        )
+        self.im_context = Gtk.IMMulticontext()
+        self.im_context.connect("commit", self.on_text_commit)
+        self.video.connect(
+            "realize",
+            lambda widget: self.im_context.set_client_window(widget.get_window()),
+        )
+        self.video.connect("focus-in-event", self.on_im_focus_in)
+        self.video.connect("focus-out-event", self.on_im_focus_out)
         self.video.add_events(
             Gdk.EventMask.BUTTON_PRESS_MASK
             | Gdk.EventMask.BUTTON_RELEASE_MASK
@@ -174,20 +191,20 @@ class MirrorViewer(Gtk.Window):
 
         self.reader = threading.Thread(target=self.read_stream, daemon=True)
         self.reader.start()
+        self.send_command("HELLO 1")
+        GLib.timeout_add_seconds(20, self.refresh_phone_status)
 
     def install_style(self):
         provider = Gtk.CssProvider()
         provider.load_from_data(
             b"""
             .mirror-root { background-color: #0b1118; }
-            .toolbar, .action-bar, .typing-bar { background-color: #121d27; color: #e8f0f3; }
-            .toolbar button, .typing-bar button, .tool-menu-button { color: #e8f0f3; background-image: none; background-color: #1d2c38; border: 1px solid #304554; border-radius: 8px; padding: 5px 10px; }
-            .toolbar button:hover, .typing-bar button:hover, .tool-menu-button:hover { background-color: #294354; }
-            .toolbar button:active, .typing-bar button:active, .tool-menu-button:active { background-color: #167f78; }
+            .toolbar { background-color: #121d27; color: #e8f0f3; }
+            .toolbar button, .tool-menu-button { color: #e8f0f3; background-image: none; background-color: #1d2c38; border: 1px solid #304554; border-radius: 8px; padding: 5px 10px; }
+            .toolbar button:hover, .tool-menu-button:hover { background-color: #294354; }
+            .toolbar button:active, .tool-menu-button:active { background-color: #167f78; }
             .method-badge { color: #76e4cf; background-color: #12352f; border-radius: 10px; padding: 5px 9px; font-size: 9pt; font-weight: bold; }
             .status { color: #9eb2bd; padding-right: 8px; }
-            .typing-label { color: #76e4cf; font-size: 9pt; font-weight: bold; }
-            .typing-bar entry { color: #edf4f6; background-color: #0d161e; border: 1px solid #304554; border-radius: 8px; padding: 7px 10px; }
             menu { background-color: #121d27; color: #e8f0f3; border: 1px solid #304554; }
             menu menuitem { padding: 7px 12px; }
             menu menuitem:hover { background-color: #294354; }
@@ -215,6 +232,89 @@ class MirrorViewer(Gtk.Window):
         except OSError:
             self.status.set_text("Phone disconnected")
             return False
+
+    def refresh_phone_status(self):
+        if self.closed:
+            return GLib.SOURCE_REMOVE
+        status_age = time.monotonic() - (self.last_device_status or self.started_at)
+        if status_age > 8:
+            self.device_status.set_text("Status unavailable · update Android app")
+        self.send_command("PING")
+        return GLib.SOURCE_CONTINUE
+
+    def on_phone_status(self, message):
+        parts = message.split()
+        if not parts:
+            return
+        self.last_device_status = time.monotonic()
+        if parts[0] == "STATUS":
+            values = dict(part.split("=", 1) for part in parts[1:] if "=" in part)
+            self.phone_controls_enabled = values.get("controls") == "1"
+            battery = values.get("battery", "?")
+            orientation = values.get("orientation", "unknown")
+            resolution = values.get("resolution", "—")
+            controls = "controls ready" if self.phone_controls_enabled else "enable phone controls"
+            self.device_status.set_text(
+                f"{battery}% · {orientation} · {resolution} · {controls}"
+            )
+        elif parts[0] == "ACK" and len(parts) >= 3:
+            command, success = parts[1], parts[2] == "1"
+            if not success:
+                if self.phone_controls_enabled is False:
+                    self.status.set_text(
+                        "Phone controls are off · enable CAM_REC in Android Accessibility settings"
+                    )
+                elif command == "TYPE":
+                    self.status.set_text(
+                        "No focused phone text field · tap a text field on the phone first"
+                    )
+                elif command == "TEXT":
+                    self.status.set_text(
+                        "Could not type · tap a phone text field and enable phone controls"
+                    )
+                else:
+                    self.status.set_text(f"Phone did not accept {command.lower()} action")
+
+    def change_zoom(self, amount):
+        self.zoom = min(3.0, max(1.0, round(self.zoom + amount, 2)))
+        self.zoom_label.set_text("Fit" if self.zoom == 1.0 else f"{self.zoom:.0%}")
+        self.video.queue_draw()
+
+    def reset_zoom(self):
+        self.zoom = 1.0
+        self.zoom_label.set_text("Fit")
+        self.video.queue_draw()
+
+    def show_help(self, _item):
+        dialog = Gtk.MessageDialog(
+            transient_for=self,
+            flags=Gtk.DialogFlags.MODAL,
+            message_type=Gtk.MessageType.INFO,
+            buttons=Gtk.ButtonsType.CLOSE,
+            text="Direct Mirror · controls and connection",
+        )
+        dialog.format_secondary_text(
+            "Tap or drag the phone image to interact; use the mouse wheel to scroll the phone. "
+            "Backspace/Escape sends Back, F11 toggles fullscreen, and Ctrl + or Ctrl - changes zoom. "
+            "To type normally, click a phone text field, then type directly while the mirror window is focused. "
+            "Use the normal keyboard, including Shift and input-method composition. "
+            "If navigation does not work, enable CAM_REC Phone controls in Android Accessibility settings. "
+            "If disconnected, check that adb-cam mirror is still running and start sharing again in the phone app. "
+            "The pairing PIN is temporary and is not saved."
+        )
+        dialog.run()
+        dialog.destroy()
+
+    def on_text_commit(self, _context, text):
+        self.send_text(text)
+
+    def on_im_focus_in(self, _widget, _event):
+        self.im_context.focus_in()
+        return False
+
+    def on_im_focus_out(self, _widget, _event):
+        self.im_context.focus_out()
+        return False
 
     def on_quality_changed(self, item, bitrate):
         if item.get_active():
@@ -309,17 +409,14 @@ class MirrorViewer(Gtk.Window):
             encoded = base64.b64encode(text.encode("utf-8")).decode("ascii")
             self.send_command(f"CLIPBOARD {encoded}")
 
-    def send_typed_text(self, _widget):
-        text = self.text_input.get_text()
+    def send_text(self, text):
         if not text:
             return
         if len(text.encode("utf-8")) > MAX_TYPED_TEXT_BYTES:
             self.status.set_text("Text is too long to send at once")
             return
         encoded = base64.b64encode(text.encode("utf-8")).decode("ascii")
-        if self.send_command(f"TYPE {encoded}"):
-            self.text_input.set_text("")
-            self.status.set_text("Text sent · phone delivery is not confirmed")
+        self.send_command(f"TEXT {encoded}")
 
     def open_phone_tools(self, _button):
         tools_path = pathlib.Path(__file__).with_name("rec-controls.py")
@@ -339,16 +436,18 @@ class MirrorViewer(Gtk.Window):
             allocation.width / self.frame_width,
             allocation.height / self.frame_height,
         )
-        width = self.frame_width * scale
-        height = self.frame_height * scale
+        width = self.frame_width * scale * self.zoom
+        height = self.frame_height * scale * self.zoom
         return (allocation.width - width) / 2, (allocation.height - height) / 2, width, height
 
     def normalized_point(self, x, y):
         left, top, width, height = self.image_rect()
         if width <= 0 or height <= 0:
             return None
-        x = min(1.0, max(0.0, (x - left) / width))
-        y = min(1.0, max(0.0, (y - top) / height))
+        x = (x - left) / width
+        y = (y - top) / height
+        if not 0 <= x <= 1 or not 0 <= y <= 1:
+            return None
         return round(x * 10000), round(y * 10000)
 
     def on_pointer_down(self, _widget, event):
@@ -381,13 +480,49 @@ class MirrorViewer(Gtk.Window):
         return True
 
     def on_key_press(self, _widget, event):
-        if event.keyval in (Gdk.KEY_Escape, Gdk.KEY_BackSpace):
+        if event.state & Gdk.ModifierType.CONTROL_MASK:
+            if event.keyval in (Gdk.KEY_plus, Gdk.KEY_equal, Gdk.KEY_KP_Add):
+                self.change_zoom(0.2)
+                return True
+            if event.keyval in (Gdk.KEY_minus, Gdk.KEY_KP_Subtract):
+                self.change_zoom(-0.2)
+                return True
+            if event.keyval == Gdk.KEY_a:
+                self.send_command("SELECT_ALL")
+                return True
+        if event.keyval == Gdk.KEY_Escape:
             self.send_command("BACK")
+            return True
+        if event.keyval == Gdk.KEY_BackSpace:
+            self.send_command("EDIT_BACKSPACE")
+            return True
+        if event.keyval == Gdk.KEY_Delete:
+            self.send_command("EDIT_DELETE")
+            return True
+        if event.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
+            if event.state & Gdk.ModifierType.SHIFT_MASK:
+                self.send_command("EDIT_NEWLINE")
+            else:
+                self.send_command("EDIT_ENTER")
+            return True
+        if event.keyval == Gdk.KEY_Home:
+            self.send_command("HOME")
             return True
         if event.keyval == Gdk.KEY_F11:
             self.toggle_fullscreen()
             return True
+        if event.state & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.MOD1_MASK):
+            return False
+        if self.im_context.filter_keypress(event):
+            return True
+        codepoint = Gdk.keyval_to_unicode(event.keyval)
+        if codepoint:
+            self.send_text(chr(codepoint))
+            return True
         return False
+
+    def on_key_release(self, _widget, event):
+        return self.im_context.filter_keypress(event)
 
     def toggle_fullscreen(self, _button=None):
         if self.get_window() and self.get_window().get_state() & Gdk.WindowState.FULLSCREEN:
@@ -442,17 +577,42 @@ class MirrorViewer(Gtk.Window):
         self.frame_width = width
         self.frame_height = height
         self.frame_surface = cairo_surface(pixels, width, height)
-        self.status.set_text(f"LIVE  ·  {width} × {height}")
+        self.frames_in_interval += 1
+        now = time.monotonic()
+        elapsed = now - self.fps_interval_started
+        if elapsed >= 1.0:
+            self.current_fps = self.frames_in_interval / elapsed
+            self.frames_in_interval = 0
+            self.fps_interval_started = now
+        phone_orientation = "landscape" if width > height else "portrait"
+        self.status.set_text(
+            f"LIVE · {self.current_fps:.0f} fps · {width} × {height} · {phone_orientation}"
+        )
         self.video.queue_draw()
         return GLib.SOURCE_REMOVE
 
     def read_stream(self):
+        disconnect_message = (
+            "Phone disconnected · check the receiver, then start sharing again on the phone"
+        )
         try:
             while not self.closed:
                 header = receive_exact(self.connection, 4)
                 if header is None:
                     break
-                size = int.from_bytes(header, "big")
+                size = int.from_bytes(header, "big", signed=True)
+                if size == STATUS_PACKET_MARKER:
+                    status_size_bytes = receive_exact(self.connection, 4)
+                    if status_size_bytes is None:
+                        break
+                    status_size = int.from_bytes(status_size_bytes, "big")
+                    if status_size <= 0 or status_size > MAX_STATUS_SIZE:
+                        raise ValueError(f"Invalid phone status size: {status_size}")
+                    status_message = receive_exact(self.connection, status_size)
+                    if status_message is None:
+                        break
+                    GLib.idle_add(self.on_phone_status, status_message.decode("utf-8", "replace"))
+                    continue
                 if size <= 0 or size > MAX_PACKET_SIZE:
                     raise ValueError(f"Invalid video packet size: {size}")
                 packet = receive_exact(self.connection, size)
@@ -467,11 +627,23 @@ class MirrorViewer(Gtk.Window):
                 buffer.fill(0, packet)
                 self.source.emit("push-buffer", buffer)
         except (OSError, ValueError) as error:
-            GLib.idle_add(self.status.set_text, f"Stream ended: {error}")
+            disconnect_message = f"Connection ended · {error}"
         finally:
             if not self.closed:
                 self.source.emit("end-of-stream")
-                GLib.idle_add(self.status.set_text, "Phone disconnected")
+                GLib.idle_add(self.show_disconnected, disconnect_message)
+                GLib.timeout_add_seconds(2, self.close_disconnected_window)
+
+    def show_disconnected(self, message):
+        if not self.closed:
+            self.status.set_text(message)
+            self.device_status.set_text("Phone disconnected")
+        return GLib.SOURCE_REMOVE
+
+    def close_disconnected_window(self):
+        if not self.closed:
+            self.destroy()
+        return GLib.SOURCE_REMOVE
 
     def on_pipeline_error(self, _bus, message):
         error, debug = message.parse_error()
@@ -480,6 +652,7 @@ class MirrorViewer(Gtk.Window):
 
     def on_destroy(self, *_args):
         self.closed = True
+        self.send_command("DISCONNECT")
         if self.record_process is not None:
             self.stop_recording()
         self.pipeline.set_state(Gst.State.NULL)

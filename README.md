@@ -67,20 +67,46 @@ press Ctrl+C to stop the receiver.
 The companion supports Android 10 (API 29) and newer. It mirrors screen video
 in a movable, resizable desktop window that fits the full phone display. Click
 or drag on the video to tap or swipe; use Back, Home, and Recents in the viewer
-toolbar. For keyboard input, focus a text field on the phone, type into the
-viewer’s text bar, and press Enter to paste into that field. Screenshot, MP4
+toolbar. Click the phone display to open apps and interact as if using the
+phone itself. To type, tap a text field in the mirrored display, then type
+normally on the computer keyboard while the mirror window is focused;
+characters, editing keys, Shift+Enter, and input-method composition go to
+that field. Screenshot, MP4
 recording, low/balanced/high bitrate, and confirmed clipboard copy are also
 available. The **DIRECT MIRROR** badge identifies this connection method;
 **ADB tools** opens the ADB-oriented Controls panel for app launch, folder
 browsing, and file transfer. Launching scrcpy from that panel uses scrcpy’s own
-viewer and controls. Enable
-**Phone controls** once in the app's Android
-Accessibility settings before using those controls. This permission allows
-the app to perform only the gestures and navigation actions sent by the paired
-viewer; Android requires the screen-capture approval for each session.
-The phone app remembers the last computer address and port; its PIN remains
-session-specific. The current mirror captures the primary Android display and
-video only. Audio capture and secondary displays are not supported yet.
+viewer and controls. Zoom with the toolbar buttons or Ctrl+plus/minus; Fit
+restores the full screen. Backspace/Escape sends Back, Home sends Home, F11
+toggles fullscreen, and the mouse wheel scrolls the phone. The viewer reports
+frame rate, resolution, orientation, battery, and whether phone controls are
+ready. It confirms control delivery and explains when controls are disabled or
+no phone text field is focused.
+
+The Android app's **First-time setup** guide explains pairing, privacy, and
+recovery. Enable **Phone controls** in Android Accessibility settings for taps,
+swipes, navigation, and keyboard typing. This service can perform those
+gestures and inspect the active window to locate a focused text field for
+typing; the viewer receives control status and results, not the accessibility
+tree. Screen video is shared separately after Android's explicit approval.
+Android still requires the separate,
+per-session screen-sharing approval. The persistent Android notification has
+a Stop action. Closing or swiping away the setup Activity does not stop the
+foreground mirror service. While mirroring, CAM_REC holds CPU and Wi-Fi wake
+locks so streaming can continue with the display locked; this uses battery.
+For long sessions, allow CAM_REC background activity/autostart and set its
+battery use to Unrestricted if your phone provides those settings. The optional
+**Keep phone screen awake** setting keeps the display on and uses significantly
+more power. The phone app remembers the last computer address and port, but
+does not save the temporary pairing PIN. If network connectivity drops, the
+app retries the same receiver and pairing PIN; keep the receiver running to
+resume with the same window and setup. Close the desktop mirror window or tap
+**Stop** in Android's persistent notification to disconnect deliberately.
+Android force-stop, reboot, explicit
+screen-share revocation, or vendor battery management can end the session;
+Android then requires a new user-approved screen-share session.
+The mirror captures the primary Android display and video only. Audio capture
+and secondary displays are not supported yet.
 
 For ADB-based camera selection and file transfer over the tailnet, pair Android
 Wireless debugging first, then run `adb-cam connect PHONE_TAILNET_IP:PORT`.

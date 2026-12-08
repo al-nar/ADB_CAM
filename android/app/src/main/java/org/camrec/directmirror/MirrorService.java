@@ -8,6 +8,9 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
+import android.content.res.Configuration;
+import android.os.BatteryManager;
+import android.os.PowerManager;
 import android.os.Bundle;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
@@ -24,6 +27,7 @@ import android.util.DisplayMetrics;
 import android.util.Log;
 import android.view.Surface;
 import android.view.WindowManager;
+import android.net.wifi.WifiManager;
 
 import java.io.ByteArrayOutputStream;
 import java.io.BufferedReader;
@@ -41,19 +45,28 @@ public final class MirrorService extends Service {
     private static final String ACTION_STOP = "org.camrec.directmirror.STOP";
     private static final int MAX_DIMENSION = 1280;
     private static final int FRAME_RATE = 30;
+    private static final long RECONNECT_DELAY_MS = 2000;
+    private static final long MAX_RECONNECT_DELAY_MS = 15000;
 
     static final String EXTRA_HOST = "host";
     static final String EXTRA_PORT = "port";
     static final String EXTRA_PIN = "pin";
+    static final String EXTRA_KEEP_AWAKE = "keep_awake";
     static final String EXTRA_RESULT_CODE = "result_code";
     static final String EXTRA_RESULT_DATA = "result_data";
 
     private volatile boolean running;
     private volatile Socket socket;
+    private final Object connectionLock = new Object();
     private MediaProjection projection;
     private VirtualDisplay virtualDisplay;
     private MediaCodec encoder;
     private DataOutputStream streamOutput;
+    private PowerManager.WakeLock cpuWakeLock;
+    private WifiManager.WifiLock wifiWakeLock;
+    private volatile byte[] codecConfig0;
+    private volatile byte[] codecConfig1;
+    private PowerManager.WakeLock screenWakeLock;
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
@@ -70,6 +83,7 @@ public final class MirrorService extends Service {
         String host = intent.getStringExtra(EXTRA_HOST);
         int port = intent.getIntExtra(EXTRA_PORT, 28743);
         String pin = intent.getStringExtra(EXTRA_PIN);
+        boolean keepAwake = intent.getBooleanExtra(EXTRA_KEEP_AWAKE, false);
         int resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, android.app.Activity.RESULT_CANCELED);
         Intent resultData = (Intent) intent.getParcelableExtra(EXTRA_RESULT_DATA);
         if (host == null || pin == null || resultData == null
@@ -79,12 +93,38 @@ public final class MirrorService extends Service {
         }
 
         running = true;
+        PowerManager powerManager = (PowerManager) getSystemService(POWER_SERVICE);
+        cpuWakeLock = powerManager.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK, "CAM_REC:MirrorStreaming"
+        );
+        cpuWakeLock.setReferenceCounted(false);
+        cpuWakeLock.acquire();
+        WifiManager wifiManager = (WifiManager) getApplicationContext()
+                .getSystemService(WIFI_SERVICE);
+        if (wifiManager != null) {
+            wifiWakeLock = wifiManager.createWifiLock(
+                    WifiManager.WIFI_MODE_FULL, "CAM_REC:MirrorNetwork"
+            );
+            wifiWakeLock.setReferenceCounted(false);
+            wifiWakeLock.acquire();
+        }
+        if (keepAwake) {
+            screenWakeLock = powerManager.newWakeLock(
+                    PowerManager.SCREEN_DIM_WAKE_LOCK, "CAM_REC:MirrorScreen"
+            );
+            screenWakeLock.setReferenceCounted(false);
+            screenWakeLock.acquire();
+        }
         new Thread(() -> streamScreen(host, port, pin, resultCode, resultData), "mirror-stream")
                 .start();
         return START_NOT_STICKY;
     }
 
     private Notification buildNotification() {
+        return buildNotification("Connected session remains active with the phone locked.");
+    }
+
+    private Notification buildNotification(String contentText) {
         NotificationManager manager = getSystemService(NotificationManager.class);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             manager.createNotificationChannel(new NotificationChannel(
@@ -101,40 +141,20 @@ public final class MirrorService extends Service {
         return builder
                 .setSmallIcon(android.R.drawable.ic_menu_view)
                 .setContentTitle("Screen is being shared")
-                .setContentText("Tap Stop to end the direct mirror session.")
+                .setContentText(contentText)
                 .setOngoing(true)
+                .setContentIntent(PendingIntent.getActivity(
+                        this,
+                        1,
+                        new Intent(this, MainActivity.class),
+                        PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+                ))
                 .addAction(android.R.drawable.ic_media_pause, "Stop", stopPending)
                 .build();
     }
 
     private void streamScreen(String host, int port, String pin, int resultCode, Intent resultData) {
         try {
-            socket = new Socket();
-            socket.connect(new InetSocketAddress(host, port), 10000);
-            socket.setTcpNoDelay(true);
-            socket.setSoTimeout(10000);
-            socket.getOutputStream().write(("CAMREC/1 " + pin + "\n").getBytes("US-ASCII"));
-            socket.getOutputStream().flush();
-            byte[] acknowledgement = new byte[3];
-            int ackLength = 0;
-            while (ackLength < acknowledgement.length) {
-                int received = socket.getInputStream().read(
-                        acknowledgement, ackLength, acknowledgement.length - ackLength
-                );
-                if (received < 0) {
-                    throw new IOException("Receiver closed before confirming the PIN.");
-                }
-                ackLength += received;
-            }
-            if (!"OK\n".equals(new String(acknowledgement, "US-ASCII"))) {
-                throw new IOException("Receiver rejected the address or pairing PIN.");
-            }
-            socket.setSoTimeout(0);
-            streamOutput = new DataOutputStream(socket.getOutputStream());
-            Thread controlThread = new Thread(this::readControls, "mirror-controls");
-            controlThread.setDaemon(true);
-            controlThread.start();
-
             MediaProjectionManager manager =
                     (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
             projection = manager.getMediaProjection(resultCode, resultData);
@@ -177,13 +197,76 @@ public final class MirrorService extends Service {
                 throw new IOException("Android could not create a virtual display.");
             }
 
-            drainEncoder();
+            long reconnectDelay = RECONNECT_DELAY_MS;
+            while (running) {
+                try {
+                    connectReceiver(host, port, pin);
+                    reconnectDelay = RECONNECT_DELAY_MS;
+                    publishConnectionState("Connected · mirror is active");
+                    writeCodecConfig();
+                    requestSyncFrame();
+                    drainEncoder();
+                } catch (IOException error) {
+                    if (!running) {
+                        break;
+                    }
+                    Log.w(TAG, "Mirror connection lost; reconnecting", error);
+                    disconnectReceiver();
+                    publishConnectionState("Connection lost · reconnecting");
+                    sleepBeforeReconnect(reconnectDelay);
+                    reconnectDelay = Math.min(MAX_RECONNECT_DELAY_MS, reconnectDelay * 2);
+                }
+            }
         } catch (Exception error) {
             Log.e(TAG, "Screen mirror stopped", error);
         } finally {
             running = false;
             releaseCapture();
             stopSelf();
+        }
+    }
+
+    private void connectReceiver(String host, int port, String pin) throws IOException {
+        Socket newSocket = new Socket();
+        try {
+            newSocket.connect(new InetSocketAddress(host, port), 10000);
+            newSocket.setTcpNoDelay(true);
+            newSocket.setKeepAlive(true);
+            newSocket.setSoTimeout(10000);
+            newSocket.getOutputStream().write(("CAMREC/1 " + pin + "\n").getBytes("US-ASCII"));
+            newSocket.getOutputStream().flush();
+            byte[] acknowledgement = new byte[3];
+            int ackLength = 0;
+            while (ackLength < acknowledgement.length) {
+                int received = newSocket.getInputStream().read(
+                        acknowledgement, ackLength, acknowledgement.length - ackLength
+                );
+                if (received < 0) {
+                    throw new IOException("Receiver closed before confirming the PIN.");
+                }
+                ackLength += received;
+            }
+            if (!"OK\n".equals(new String(acknowledgement, "US-ASCII"))) {
+                throw new IOException("Receiver rejected the address or pairing PIN.");
+            }
+            newSocket.setSoTimeout(0);
+            DataOutputStream output = new DataOutputStream(newSocket.getOutputStream());
+            synchronized (connectionLock) {
+                socket = newSocket;
+                streamOutput = output;
+            }
+            Thread controlThread = new Thread(
+                    () -> readControls(newSocket, output), "mirror-controls"
+            );
+            controlThread.setDaemon(true);
+            controlThread.start();
+        } catch (IOException error) {
+            try {
+                newSocket.close();
+            } catch (IOException closeError) {
+                error.addSuppressed(closeError);
+            }
+            throw error;
         }
     }
 
@@ -196,8 +279,9 @@ public final class MirrorService extends Service {
             }
             if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                 MediaFormat outputFormat = encoder.getOutputFormat();
-                writeCodecData(outputFormat, "csd-0");
-                writeCodecData(outputFormat, "csd-1");
+                codecConfig0 = codecData(outputFormat, "csd-0");
+                codecConfig1 = codecData(outputFormat, "csd-1");
+                writeCodecConfig();
                 continue;
             }
             if (index < 0) {
@@ -223,18 +307,57 @@ public final class MirrorService extends Service {
         }
     }
 
-    private void writeCodecData(MediaFormat format, String key) throws IOException {
+    private byte[] codecData(MediaFormat format, String key) throws IOException {
         if (!format.containsKey(key)) {
-            return;
+            return null;
         }
         ByteBuffer data = format.getByteBuffer(key);
         if (data == null) {
-            return;
+            return null;
         }
         ByteBuffer copy = data.duplicate();
         byte[] bytes = new byte[copy.remaining()];
         copy.get(bytes);
-        writeVideoPacket(toAnnexB(bytes));
+        return toAnnexB(bytes);
+    }
+
+    private void writeCodecConfig() throws IOException {
+        byte[] config0 = codecConfig0;
+        byte[] config1 = codecConfig1;
+        if (config0 != null) {
+            writeVideoPacket(config0);
+        }
+        if (config1 != null) {
+            writeVideoPacket(config1);
+        }
+    }
+
+    private void requestSyncFrame() {
+        MediaCodec activeEncoder = encoder;
+        if (activeEncoder == null) {
+            return;
+        }
+        Bundle parameters = new Bundle();
+        parameters.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0);
+        try {
+            activeEncoder.setParameters(parameters);
+        } catch (IllegalArgumentException | IllegalStateException error) {
+            Log.w(TAG, "Could not request a sync frame after reconnect", error);
+        }
+    }
+
+    private void sleepBeforeReconnect(long delayMillis) {
+        try {
+            Thread.sleep(delayMillis);
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+            running = false;
+        }
+    }
+
+    private void publishConnectionState(String message) {
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        manager.notify(NOTIFICATION_ID, buildNotification(message));
     }
 
     private void writeVideoPacket(byte[] bytes) throws IOException {
@@ -249,37 +372,104 @@ public final class MirrorService extends Service {
         }
     }
 
-    private void readControls() {
+    private void readControls(Socket controlSocket, DataOutputStream controlOutput) {
+        boolean statusNegotiated = false;
         try (BufferedReader reader = new BufferedReader(
-                new InputStreamReader(socket.getInputStream(), "US-ASCII"))) {
+                new InputStreamReader(controlSocket.getInputStream(), "US-ASCII"))) {
             String command;
             while (running && (command = reader.readLine()) != null) {
-                if (command.startsWith("QUALITY ")) {
-                    updateBitrate(command.substring("QUALITY ".length()));
+                if ("DISCONNECT".equals(command)) {
+                    Log.i(TAG, "Mirror disconnected by the desktop viewer.");
+                    running = false;
+                    stopSelf();
+                    return;
+                }
+                if ("HELLO 1".equals(command)) {
+                    statusNegotiated = true;
+                    writeStatusPacket(controlOutput, phoneStatus());
                     continue;
                 }
-                if (!PhoneControlService.dispatch(command)) {
-                    Log.w(TAG, "Ignored phone control; enable CAM_REC Accessibility controls first.");
+                if ("PING".equals(command)) {
+                    if (statusNegotiated) {
+                        writeStatusPacket(controlOutput, phoneStatus());
+                    }
+                    continue;
+                }
+                if (command.startsWith("QUALITY ")) {
+                    boolean changed = updateBitrate(command.substring("QUALITY ".length()));
+                    if (statusNegotiated) {
+                        writeStatusPacket(controlOutput, "ACK QUALITY " + (changed ? "1" : "0"));
+                        writeStatusPacket(controlOutput, phoneStatus());
+                    }
+                    continue;
+                }
+                boolean accepted = PhoneControlService.dispatch(command);
+                if (!accepted) {
+                    Log.w(TAG, "Phone control was not accepted; check Accessibility settings.");
+                }
+                if (statusNegotiated) {
+                    String action = command.contains(" ")
+                            ? command.substring(0, command.indexOf(' ')) : command;
+                    if (!"TEXT".equals(action) || !accepted) {
+                        writeStatusPacket(controlOutput, "ACK " + action + " " + (accepted ? "1" : "0"));
+                        writeStatusPacket(controlOutput, phoneStatus());
+                    }
                 }
             }
         } catch (IOException error) {
             if (running) {
-                Log.e(TAG, "Control connection stopped", error);
+                Log.w(TAG, "Control connection closed", error);
+            }
+        } finally {
+            synchronized (connectionLock) {
+                if (socket == controlSocket) {
+                    disconnectReceiver();
+                }
             }
         }
     }
 
-    private void updateBitrate(String value) {
+    private String phoneStatus() {
+        BatteryManager battery = (BatteryManager) getSystemService(BATTERY_SERVICE);
+        int batteryPercent = battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
+        if (batteryPercent < 0 || batteryPercent > 100) {
+            batteryPercent = -1;
+        }
+        DisplayMetrics metrics = new DisplayMetrics();
+        WindowManager windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
+        windowManager.getDefaultDisplay().getRealMetrics(metrics);
+        String orientation = getResources().getConfiguration().orientation
+                == Configuration.ORIENTATION_LANDSCAPE ? "landscape" : "portrait";
+        String batteryText = batteryPercent >= 0 ? Integer.toString(batteryPercent) : "?";
+        return "STATUS controls=" + (PhoneControlService.isEnabled() ? "1" : "0")
+                + " battery=" + batteryText
+                + " orientation=" + orientation
+                + " resolution=" + metrics.widthPixels + "x" + metrics.heightPixels;
+    }
+
+    private void writeStatusPacket(DataOutputStream output, String message) throws IOException {
+        byte[] bytes = message.getBytes("UTF-8");
+        synchronized (output) {
+            output.writeInt(-1);
+            output.writeInt(bytes.length);
+            output.write(bytes);
+            output.flush();
+        }
+    }
+
+    private boolean updateBitrate(String value) {
         try {
             int bitrate = Integer.parseInt(value);
             if (encoder == null || bitrate < 400_000 || bitrate > 8_000_000) {
-                return;
+                return false;
             }
             Bundle parameters = new Bundle();
             parameters.putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, bitrate);
             encoder.setParameters(parameters);
+            return true;
         } catch (IllegalArgumentException | IllegalStateException error) {
             Log.w(TAG, "Could not change mirror bitrate", error);
+            return false;
         }
     }
 
@@ -314,6 +504,7 @@ public final class MirrorService extends Service {
     }
 
     private void releaseCapture() {
+        disconnectReceiver();
         if (virtualDisplay != null) {
             virtualDisplay.release();
             virtualDisplay = null;
@@ -330,12 +521,35 @@ public final class MirrorService extends Service {
             projection.stop();
             projection = null;
         }
-        Socket activeSocket = socket;
-        socket = null;
+        PowerManager.WakeLock wakeLock = screenWakeLock;
+        screenWakeLock = null;
+        if (wakeLock != null && wakeLock.isHeld()) {
+            wakeLock.release();
+        }
+        PowerManager.WakeLock activeCpuWakeLock = cpuWakeLock;
+        cpuWakeLock = null;
+        if (activeCpuWakeLock != null && activeCpuWakeLock.isHeld()) {
+            activeCpuWakeLock.release();
+        }
+        WifiManager.WifiLock activeWifiWakeLock = wifiWakeLock;
+        wifiWakeLock = null;
+        if (activeWifiWakeLock != null && activeWifiWakeLock.isHeld()) {
+            activeWifiWakeLock.release();
+        }
+    }
+
+    private void disconnectReceiver() {
+        Socket activeSocket;
+        synchronized (connectionLock) {
+            activeSocket = socket;
+            socket = null;
+            streamOutput = null;
+        }
         if (activeSocket != null) {
             try {
                 activeSocket.close();
-            } catch (IOException ignored) {
+            } catch (IOException error) {
+                Log.w(TAG, "Could not close the old receiver connection", error);
             }
         }
     }
@@ -345,6 +559,12 @@ public final class MirrorService extends Service {
         running = false;
         releaseCapture();
         super.onDestroy();
+    }
+
+    @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        Log.i(TAG, "App removed from Recents; keeping the foreground mirror session alive.");
+        super.onTaskRemoved(rootIntent);
     }
 
     @Override

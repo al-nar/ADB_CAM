@@ -3,14 +3,18 @@ package org.camrec.directmirror;
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
+import android.content.ComponentName;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
+import android.accessibilityservice.AccessibilityServiceInfo;
+import android.view.accessibility.AccessibilityManager;
 import android.media.projection.MediaProjectionManager;
 import android.os.Bundle;
 import android.provider.Settings;
 import android.view.Gravity;
 import android.view.ViewGroup;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -23,6 +27,9 @@ public final class MainActivity extends Activity {
     private EditText portInput;
     private EditText pinInput;
     private TextView status;
+    private TextView controlsStatus;
+    private Button enableControls;
+    private CheckBox keepAwake;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -56,6 +63,12 @@ public final class MainActivity extends Activity {
         instructions.setPadding(0, 0, 0, dp(24));
         layout.addView(instructions, matchWrap());
 
+        Button setupGuide = new Button(this);
+        setupGuide.setText("First-time setup");
+        setupGuide.setOnClickListener(view -> showSetupGuide());
+        styleButton(setupGuide, Color.rgb(29, 44, 56), Color.rgb(226, 238, 241));
+        layout.addView(setupGuide, matchWrap());
+
         addSectionTitle(layout, "RECEIVER");
         android.content.SharedPreferences saved = getPreferences(MODE_PRIVATE);
         hostInput = addField(layout, "Computer IP address", saved.getString("host", ""));
@@ -72,13 +85,31 @@ public final class MainActivity extends Activity {
         controlsHelp.setPadding(0, 0, 0, dp(8));
         layout.addView(controlsHelp, matchWrap());
 
-        Button enableControls = new Button(this);
-        enableControls.setText("Phone controls");
+        controlsStatus = new TextView(this);
+        controlsStatus.setTextColor(Color.rgb(177, 194, 201));
+        controlsStatus.setTextSize(14);
+        controlsStatus.setPadding(0, 0, 0, dp(8));
+        layout.addView(controlsStatus, matchWrap());
+
+        enableControls = new Button(this);
+        enableControls.setText("Enable phone controls");
         enableControls.setOnClickListener(view -> startActivity(
             new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
         ));
         styleButton(enableControls, Color.rgb(38, 57, 65), Color.rgb(226, 238, 241));
         layout.addView(enableControls, matchWrap());
+
+        keepAwake = new CheckBox(this);
+        keepAwake.setText("Keep phone screen awake while mirroring (uses more battery)");
+        keepAwake.setTextColor(Color.rgb(177, 194, 201));
+        keepAwake.setButtonTintList(android.content.res.ColorStateList.valueOf(
+                Color.rgb(81, 211, 190)
+        ));
+        keepAwake.setChecked(getPreferences(MODE_PRIVATE)
+                .getBoolean("keep_awake", false));
+        keepAwake.setOnCheckedChangeListener((button, checked) ->
+                getPreferences(MODE_PRIVATE).edit().putBoolean("keep_awake", checked).apply());
+        layout.addView(keepAwake, matchWrap());
 
         Button start = new Button(this);
         start.setText("Start mirroring");
@@ -98,13 +129,80 @@ public final class MainActivity extends Activity {
         layout.addView(stop, matchWrap());
 
         status = new TextView(this);
-        status.setText("Approve screen sharing each session. Phone controls must be enabled.");
+        status.setText("Screen sharing requires your approval each session. The PIN is temporary and is never saved.");
         status.setTextSize(14);
         status.setTextColor(Color.rgb(177, 194, 201));
         status.setPadding(0, dp(16), 0, dp(10));
         layout.addView(status, matchWrap());
 
         setContentView(scroll);
+        refreshControlsState();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (controlsStatus != null) {
+            refreshControlsState();
+        }
+    }
+
+    private void refreshControlsState() {
+        boolean enabled = isPhoneControlsEnabled();
+        controlsStatus.setText(enabled
+                ? "Phone navigation and typing: enabled"
+                : "Phone navigation and typing: disabled. Mirroring still works, but remote controls need this service.");
+        controlsStatus.setTextColor(enabled
+                ? Color.rgb(81, 211, 190)
+                : Color.rgb(242, 190, 113));
+        enableControls.setText(enabled ? "Phone controls enabled · manage" : "Enable phone controls");
+    }
+
+    private boolean isPhoneControlsEnabled() {
+        AccessibilityManager manager =
+                (AccessibilityManager) getSystemService(ACCESSIBILITY_SERVICE);
+        if (manager == null) {
+            return false;
+        }
+        String serviceName = new ComponentName(this, PhoneControlService.class).getClassName();
+        for (AccessibilityServiceInfo info :
+                manager.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)) {
+            if (info.getResolveInfo() != null
+                    && getPackageName().equals(info.getResolveInfo().serviceInfo.packageName)
+                    && serviceName.equals(info.getResolveInfo().serviceInfo.name)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void showSetupGuide() {
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("Connect and control your phone")
+                .setMessage(
+                        "1. On your computer, run adb-cam mirror and keep it open.\n\n"
+                        + "2. Enter the computer address, port, and temporary PIN shown there. "
+                        + "The app remembers only the address and port; it never stores the PIN.\n\n"
+                        + "3. Approve Android's screen-sharing prompt. Stop sharing any time from "
+                        + "the persistent notification. Once started, the foreground session is "
+                        + "designed to continue if this setup screen is closed or swiped from Recents. "
+                        + "It keeps CPU and Wi-Fi active with the display locked, which uses battery. "
+                        + "For long sessions, allow CAM_REC background activity/autostart and set its "
+                        + "battery use to Unrestricted if your phone offers those settings.\n\n"
+                        + "4. For taps, swipes, navigation, and typing, enable CAM_REC Phone controls "
+                        + "in Accessibility settings. This permission allows the paired viewer to "
+                        + "perform those actions and edit the focused text field when you type "
+                        + "normally on the computer keyboard.\n\n"
+                        + "The optional keep-awake setting can prevent the phone display from "
+                        + "sleeping during a mirror session and uses extra battery.\n\n"
+                        + "If the network drops, the session retries the receiver using the current PIN. "
+                        + "Keep the receiver running; it will reopen the viewer when the phone reconnects. "
+                        + "Android force-stop, reboot, or revoking screen sharing ends the session and "
+                        + "requires starting it again with Android's approval. Close the desktop "
+                        + "mirror window or tap the notification's Stop action to disconnect deliberately."
+                )
+                .setPositiveButton("Got it", null)
+                .show();
     }
 
     private EditText addField(LinearLayout parent, String hint, String value) {
@@ -182,6 +280,10 @@ public final class MainActivity extends Activity {
         service.putExtra(MirrorService.EXTRA_HOST, hostInput.getText().toString().trim());
         service.putExtra(MirrorService.EXTRA_PORT, Integer.parseInt(portInput.getText().toString().trim()));
         service.putExtra(MirrorService.EXTRA_PIN, pinInput.getText().toString().trim());
+        service.putExtra(
+                MirrorService.EXTRA_KEEP_AWAKE,
+                getPreferences(MODE_PRIVATE).getBoolean("keep_awake", false)
+        );
         service.putExtra(MirrorService.EXTRA_RESULT_CODE, resultCode);
         service.putExtra(MirrorService.EXTRA_RESULT_DATA, data);
         startForegroundService(service);

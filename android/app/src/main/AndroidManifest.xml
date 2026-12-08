@@ -21,6 +21,7 @@
         <service
             android:name=".MirrorService"
             android:exported="false"
+            android:stopWithTask="false"
             android:foregroundServiceType="mediaProjection" />
         <service
             android:name=".PhoneControlService"
