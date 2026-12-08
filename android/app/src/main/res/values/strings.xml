@@ -1,0 +1,3 @@
+<resources>
+    <string name="phone_control_description">Allows CAM_REC to send taps, swipes, Back, Home, and Recents actions from its paired mirror viewer.</string>
+</resources>

@@ -25,6 +25,9 @@ fi
 if command -v python3 >/dev/null 2>&1 && ! python3 -c 'import gi, cairo; gi.require_version("Gtk", "3.0"); gi.require_version("Gst", "1.0"); from gi.repository import Gtk, Gst, Gdk' >/dev/null 2>&1; then
     missing+=("PyGObject GTK3/GStreamer")
 fi
+if ! command -v gst-inspect-1.0 >/dev/null 2>&1 || ! gst-inspect-1.0 avdec_h264 >/dev/null 2>&1; then
+    missing+=("GStreamer H.264 decoder")
+fi
 if command -v ffmpeg >/dev/null 2>&1; then
     ffmpeg_formats=$(ffmpeg -hide_banner -formats 2>&1 || true)
     ffmpeg_encoders=$(ffmpeg -hide_banner -encoders 2>&1 || true)
@@ -38,7 +41,7 @@ fi
 if (( ${#missing[@]} > 0 )); then
     printf 'Missing required dependencies: %s\n' "${missing[*]}" >&2
     printf 'Install FFmpeg, Python 3 with Tkinter, and xrandr (or xdpyinfo), then rerun this installer.\n' >&2
-    printf 'Common package names: Debian/Ubuntu: ffmpeg python3-tk python3-gi gir1.2-gtk-3.0 gir1.2-gstreamer-1.0 gstreamer1.0-plugins-base gstreamer1.0-plugins-good x11-xserver-utils; Fedora: ffmpeg python3-tkinter python3-gobject gtk3 gstreamer1 gstreamer1-plugins-base gstreamer1-plugins-good xrandr; Arch: ffmpeg tk python-gobject gtk3 gstreamer gst-plugins-base gst-plugins-good xorg-xrandr.\n' >&2
+    printf 'Common package names: Debian/Ubuntu: ffmpeg python3-tk python3-gi python3-cairo gir1.2-gtk-3.0 gir1.2-gstreamer-1.0 gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav x11-xserver-utils; Fedora: ffmpeg python3-tkinter python3-gobject gtk3 gstreamer1 gstreamer1-plugins-base gstreamer1-plugins-good gstreamer1-libav xrandr; Arch: ffmpeg tk python-gobject gtk3 gstreamer gst-plugins-base gst-plugins-good gst-libav xorg-xrandr.\n' >&2
     exit 1
 fi
 
@@ -60,6 +63,8 @@ files=(
     rec-ui.py
     rec-dialog.py
     circle-cam.py
+    phone-mirror.py
+    mirror-viewer.py
     adb-cam.sh
     uninstall.sh
 )
@@ -80,6 +85,9 @@ install -d -m 755 "$BIN_DIR" "$DATA_DIR"
 for file in "${files[@]}"; do
     install -m 755 "$SOURCE_DIR/$file" "$DATA_DIR/$file"
 done
+if [[ -f "$SOURCE_DIR/direct-mirror.apk" ]]; then
+    install -m 644 "$SOURCE_DIR/direct-mirror.apk" "$DATA_DIR/direct-mirror.apk"
+fi
 
 for entry in "${commands[@]}"; do
     name=${entry%%:*}

@@ -19,7 +19,7 @@ the cloned directory, and run the installer:
 sudo apt update
 sudo apt install git ffmpeg python3 python3-tk python3-gi python3-cairo \
   gir1.2-gtk-3.0 gir1.2-gstreamer-1.0 gstreamer1.0-plugins-base \
-  gstreamer1.0-plugins-good x11-xserver-utils
+  gstreamer1.0-plugins-good gstreamer1.0-libav x11-xserver-utils
 git clone https://github.com/al-nar/ADB_CAM.git
 cd ADB_CAM
 bash install.sh
@@ -27,6 +27,50 @@ bash install.sh
 
 For optional Android phone-camera streaming, install `adb` and `scrcpy` too
 (`sudo apt install adb scrcpy` on Debian/Ubuntu).
+
+### Direct Screen Mirroring (Android 10+)
+
+This optional path does not use ADB. The Android companion APK is included in
+the checkout; run `bash install.sh` to install the receiver and APK. Rebuild
+the APK with `android/build-apk.sh` only when changing Android app source. Turn
+Run `adb-cam mirror`; it prints the computer IP address, receiver port, a
+one-time six-digit PIN, and an APK download URL. Install **CAM_REC Direct
+Mirror**, enter the printed IP, port, and PIN, then approve Android's screen
+capture prompt. On the same Wi-Fi, use the local IP. For different networks,
+install Tailscale on both devices and sign into the same private tailnet; use
+the computer's printed `100.x` Tailscale IP. Traffic is encrypted by Tailscale,
+which can relay through its DERP network if a direct path is unavailable. The
+computer stays online; no phone hotspot is required. Keep `adb-cam mirror`
+running during the session.
+
+On Linux, if Tailscale is installed but not running, start and sign it in with:
+
+```bash
+sudo systemctl enable --now tailscaled
+sudo tailscale up
+```
+
+Install the Tailscale app on Android and sign into that same tailnet. The
+receiver prints the Tailscale IP once the daemon is active.
+
+For IDE/device discovery, check `adb-cam devices`. Android Studio uses the
+machine's ADB server, so an authorized device listed there is available to it.
+For a remote device, enable Android Wireless debugging, pair it while reachable
+on the tailnet, then use `adb-cam connect PHONE_TAILNET_IP:PORT`. The device may
+need re-pairing when Android changes its debug port. PyCharm can run ADB
+commands in its terminal, but does not provide Android Studio's device manager.
+
+The mirror itself does not use ADB. Keep `adb-cam mirror` running during the
+session; press Ctrl+C to stop the receiver.
+press Ctrl+C to stop the receiver.
+
+The companion supports Android 10 (API 29) and newer. It mirrors screen video
+in a movable, resizable desktop window that fits the full phone display. Click
+or drag on the video to tap or swipe; use Back, Home, and Recents in the viewer
+toolbar. Enable **Enable phone navigation** once in the app's Android
+Accessibility settings before using those controls. This permission allows
+the app to perform only the gestures and navigation actions sent by the paired
+viewer; Android requires the screen-capture approval for each session.
 
 This installs the commands `record-toggle` and `record-toggleclear` in
 `~/.local/bin` and the helper scripts in

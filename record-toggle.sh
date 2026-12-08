@@ -1338,7 +1338,7 @@ update)
     managed_files=(
         record-toggle.sh record-toggleclear.sh
         rec-bar.py rec-controls.py rec-panel.py rec-ui.py rec-dialog.py
-        circle-cam.py adb-cam.sh uninstall.sh
+        circle-cam.py phone-mirror.py mirror-viewer.py direct-mirror.apk adb-cam.sh uninstall.sh
     )
     for relative in "${managed_files[@]}"; do
         if [ ! -f "$SCRIPT_DIR/$relative" ] || ! cmp -s "$temp_dir/repo/$relative" "$SCRIPT_DIR/$relative"; then

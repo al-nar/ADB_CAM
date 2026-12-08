@@ -26,8 +26,26 @@ case "$ACTION" in
         fi
         exit "$status"
         ;;
+    mirror)
+        exec "$SCRIPT_DIR/phone-mirror.py" "${@:2}"
+        ;;
+    devices)
+        if ! command -v adb >/dev/null 2>&1; then
+            echo "adb is not installed." >&2
+            exit 1
+        fi
+        adb devices -l
+        ;;
+    connect)
+        if [[ -z "${2:-}" || "$2" != *:* ]]; then
+            echo "Usage: adb-cam connect IP:PORT" >&2
+            exit 2
+        fi
+        adb connect "$2"
+        adb devices -l
+        ;;
     *)
-        echo "Usage: adb-cam update" >&2
+        echo "Usage: adb-cam {update|mirror [--port PORT]|devices|connect IP:PORT}" >&2
         exit 2
         ;;
 esac

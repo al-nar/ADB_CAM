@@ -65,6 +65,9 @@ for file in \
     rec-ui.py \
     rec-dialog.py \
     circle-cam.py \
+    phone-mirror.py \
+    mirror-viewer.py \
+    direct-mirror.apk \
     uninstall.sh
 do
     if [[ -f "$DATA_DIR/$file" ]]; then
