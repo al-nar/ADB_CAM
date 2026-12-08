@@ -41,7 +41,13 @@ case "$ACTION" in
             echo "Usage: adb-cam connect IP:PORT" >&2
             exit 2
         fi
+        if ! command -v adb >/dev/null 2>&1; then
+            echo "adb is not installed." >&2
+            exit 1
+        fi
         adb connect "$2"
+        install -d "${XDG_CONFIG_HOME:-$HOME/.config}/record-toggle"
+        printf '%s\n' "$2" > "${XDG_CONFIG_HOME:-$HOME/.config}/record-toggle/phone_addr"
         adb devices -l
         ;;
     *)

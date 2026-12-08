@@ -8,6 +8,7 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
+import android.os.Bundle;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
 import android.media.MediaCodec;
@@ -159,7 +160,7 @@ public final class MirrorService extends Service {
             MediaFormat format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height);
             format.setInteger(MediaFormat.KEY_COLOR_FORMAT,
                     MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
-            format.setInteger(MediaFormat.KEY_BIT_RATE, 3_000_000);
+            format.setInteger(MediaFormat.KEY_BIT_RATE, 1_500_000);
             format.setInteger(MediaFormat.KEY_FRAME_RATE, FRAME_RATE);
             format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2);
 
@@ -253,6 +254,10 @@ public final class MirrorService extends Service {
                 new InputStreamReader(socket.getInputStream(), "US-ASCII"))) {
             String command;
             while (running && (command = reader.readLine()) != null) {
+                if (command.startsWith("QUALITY ")) {
+                    updateBitrate(command.substring("QUALITY ".length()));
+                    continue;
+                }
                 if (!PhoneControlService.dispatch(command)) {
                     Log.w(TAG, "Ignored phone control; enable CAM_REC Accessibility controls first.");
                 }
@@ -261,6 +266,20 @@ public final class MirrorService extends Service {
             if (running) {
                 Log.e(TAG, "Control connection stopped", error);
             }
+        }
+    }
+
+    private void updateBitrate(String value) {
+        try {
+            int bitrate = Integer.parseInt(value);
+            if (encoder == null || bitrate < 400_000 || bitrate > 8_000_000) {
+                return;
+            }
+            Bundle parameters = new Bundle();
+            parameters.putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, bitrate);
+            encoder.setParameters(parameters);
+        } catch (IllegalArgumentException | IllegalStateException error) {
+            Log.w(TAG, "Could not change mirror bitrate", error);
         }
     }
 

@@ -309,10 +309,11 @@ select_camera_for() {
 # Asks for IP:PORT and runs `adb connect`. Returns 0 on success.
 wifi_connect_dialog() {
     local base msg addr out attempt
-    base="Connect your phone over Wi-Fi"$'\n\n'
+    base="Connect your phone over Wi-Fi or Tailscale"$'\n\n'
     base+="On the phone: Settings / Developer options / Wireless debugging."$'\n'
     base+="Look for 'IP address and Port' and type it below as IP:PORT."$'\n\n'
     base+="Example:  192.168.40.235:36745"$'\n\n'
+    base+="For different networks, join the same Tailscale tailnet on both devices."$'\n\n'
     base+="First time? Use 'Pair device with pairing code' on the phone and run"$'\n'
     base+="adb pair IP:PAIRING_PORT in a terminal once. Press Back to return to the list."
     msg="$base"
@@ -334,7 +335,7 @@ wifi_connect_dialog() {
         fi
         msg="Could not connect to $addr:"$'\n'"${out:-no response (timeout)}"$'\n\n'
         msg+="Check that Wireless debugging is ON and the port is current (it changes"$'\n'
-        msg+="each time it is toggled). Phone and PC must be on the same Wi-Fi."$'\n\n'"$base"
+        msg+="each time it is toggled). For remote access, both devices need Tailscale on the same tailnet."$'\n\n'"$base"
     done
     return 1
 }
@@ -343,6 +344,7 @@ wifi_connect_dialog() {
 # Returns 0 when a camera was chosen, 1 when we should use the PC camera.
 select_phone_camera() {
     PHONE_SERIAL=""
+    local saved_addr
     command -v adb >/dev/null 2>&1 || return 1
     command -v scrcpy >/dev/null 2>&1 || return 1
     if [ ! -e "$PHONE_CAM_DEV" ]; then
@@ -352,7 +354,8 @@ select_phone_camera() {
 
     notify_brief "Phone camera" "Looking for connected devices..."
     adb start-server >/dev/null 2>&1
-    [ -n "$PHONE_ADB" ] && timeout 10 adb connect "$PHONE_ADB" >/dev/null 2>&1
+    saved_addr=${PHONE_ADB:-$(cat "$PHONE_ADDR_FILE" 2>/dev/null || true)}
+    [ -n "$saved_addr" ] && timeout 10 adb connect "$saved_addr" >/dev/null 2>&1 || true
 
     local choice serial items text auto=$AUTO_SELECT_SINGLE
     while :; do

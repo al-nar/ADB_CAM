@@ -67,10 +67,26 @@ press Ctrl+C to stop the receiver.
 The companion supports Android 10 (API 29) and newer. It mirrors screen video
 in a movable, resizable desktop window that fits the full phone display. Click
 or drag on the video to tap or swipe; use Back, Home, and Recents in the viewer
-toolbar. Enable **Enable phone navigation** once in the app's Android
+toolbar. For keyboard input, focus a text field on the phone, type into the
+viewer’s text bar, and press Enter to paste into that field. Screenshot, MP4
+recording, low/balanced/high bitrate, and confirmed clipboard copy are also
+available. The **DIRECT MIRROR** badge identifies this connection method;
+**ADB tools** opens the ADB-oriented Controls panel for app launch, folder
+browsing, and file transfer. Launching scrcpy from that panel uses scrcpy’s own
+viewer and controls. Enable
+**Phone controls** once in the app's Android
 Accessibility settings before using those controls. This permission allows
 the app to perform only the gestures and navigation actions sent by the paired
 viewer; Android requires the screen-capture approval for each session.
+The phone app remembers the last computer address and port; its PIN remains
+session-specific. The current mirror captures the primary Android display and
+video only. Audio capture and secondary displays are not supported yet.
+
+For ADB-based camera selection and file transfer over the tailnet, pair Android
+Wireless debugging first, then run `adb-cam connect PHONE_TAILNET_IP:PORT`.
+`adb-cam devices` lists authorized devices; Android Studio uses the same ADB
+server. If remote ADB cannot reach the phone, mirroring still works through
+Tailscale, but the ADB-dependent camera and file tools will not.
 
 This installs the commands `record-toggle` and `record-toggleclear` in
 `~/.local/bin` and the helper scripts in

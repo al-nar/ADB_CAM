@@ -57,8 +57,9 @@ public final class MainActivity extends Activity {
         layout.addView(instructions, matchWrap());
 
         addSectionTitle(layout, "RECEIVER");
-        hostInput = addField(layout, "Computer IP address", "");
-        portInput = addField(layout, "Port", "28743");
+        android.content.SharedPreferences saved = getPreferences(MODE_PRIVATE);
+        hostInput = addField(layout, "Computer IP address", saved.getString("host", ""));
+        portInput = addField(layout, "Port", saved.getString("port", "28743"));
         portInput.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
         pinInput = addField(layout, "Six-digit pairing PIN", "");
         pinInput.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
@@ -156,6 +157,10 @@ public final class MainActivity extends Activity {
             status.setText("Enter the computer IP, valid port, and six-digit PIN.");
             return;
         }
+        getPreferences(MODE_PRIVATE).edit()
+            .putString("host", host)
+            .putString("port", Integer.toString(port))
+            .apply();
 
         MediaProjectionManager manager =
                 (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);

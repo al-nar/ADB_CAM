@@ -65,6 +65,7 @@ files=(
     circle-cam.py
     phone-mirror.py
     mirror-viewer.py
+    cam-rec-mirror.svg
     adb-cam.sh
     uninstall.sh
 )

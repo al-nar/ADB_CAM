@@ -2,6 +2,9 @@ package org.camrec.directmirror;
 
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.GestureDescription;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.util.Base64;
 import android.graphics.Path;
 import android.util.DisplayMetrics;
 import android.view.WindowManager;
@@ -67,8 +70,52 @@ public final class PhoneControlService extends AccessibilityService {
                 );
             case "SCROLL":
                 return parts.length == 2 && dispatchScroll(parts[1]);
+            case "CLIPBOARD":
+                return parts.length == 2 && setClipboard(parts[1]);
+            case "TYPE":
+                return parts.length == 2 && typeIntoFocusedField(parts[1]);
             default:
                 return false;
+        }
+    }
+
+    private boolean typeIntoFocusedField(String encoded) {
+        if (encoded.length() > 24000) {
+            return false;
+        }
+        try {
+            byte[] bytes = Base64.decode(encoded, Base64.DEFAULT);
+            if (bytes.length > 16000) {
+                return false;
+            }
+            String text = new String(bytes, "UTF-8");
+            android.view.accessibility.AccessibilityNodeInfo root = getRootInActiveWindow();
+            if (root == null) {
+                return false;
+            }
+            android.view.accessibility.AccessibilityNodeInfo focused =
+                    root.findFocus(android.view.accessibility.AccessibilityNodeInfo.FOCUS_INPUT);
+            if (focused == null) {
+                return false;
+            }
+            ClipboardManager clipboard = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            clipboard.setPrimaryClip(ClipData.newPlainText("Computer keyboard", text));
+            return focused.performAction(
+                    android.view.accessibility.AccessibilityNodeInfo.ACTION_PASTE
+            );
+        } catch (IllegalArgumentException | java.io.UnsupportedEncodingException error) {
+            return false;
+        }
+    }
+
+    private boolean setClipboard(String encoded) {
+        try {
+            String text = new String(Base64.decode(encoded, Base64.DEFAULT), "UTF-8");
+            ClipboardManager clipboard = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            clipboard.setPrimaryClip(ClipData.newPlainText("PC clipboard", text));
+            return true;
+        } catch (IllegalArgumentException | java.io.UnsupportedEncodingException error) {
+            return false;
         }
     }
 

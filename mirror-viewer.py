@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+import base64
+import pathlib
+import subprocess
+import sys
 import threading
 
 import gi
@@ -11,6 +15,7 @@ from gi.repository import Gdk, GLib, Gst, Gtk
 
 APP_NAME = "CAM_REC Phone Mirror"
 MAX_PACKET_SIZE = 8 * 1024 * 1024
+MAX_TYPED_TEXT_BYTES = 16000
 
 
 def receive_exact(connection, size):
@@ -29,14 +34,19 @@ class MirrorViewer(Gtk.Window):
         self.connection = connection
         self.send_lock = threading.Lock()
         self.frame_data = None
+        self.frame_surface = None
         self.frame_width = 0
         self.frame_height = 0
         self.drag_origin = None
         self.closed = False
+        self.record_process = None
 
-        self.set_default_size(1100, 760)
+        self.set_default_size(1100, 820)
         self.set_position(Gtk.WindowPosition.CENTER)
         self.set_resizable(True)
+        icon_path = pathlib.Path(__file__).with_name("cam-rec-mirror.svg")
+        if icon_path.is_file():
+            self.set_icon_from_file(str(icon_path))
         self.connect("destroy", self.on_destroy)
         self.connect("key-press-event", self.on_key_press)
 
@@ -45,7 +55,7 @@ class MirrorViewer(Gtk.Window):
         self.add(root)
 
         toolbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        toolbar.set_border_width(10)
+        toolbar.set_border_width(7)
         toolbar.get_style_context().add_class("toolbar")
         root.pack_start(toolbar, False, False, 0)
 
@@ -54,7 +64,7 @@ class MirrorViewer(Gtk.Window):
         self.add_tool_button(toolbar, "view-grid-symbolic", "Recents", "Show recent apps", "RECENTS")
 
         separator = Gtk.Separator(orientation=Gtk.Orientation.VERTICAL)
-        toolbar.pack_start(separator, False, False, 4)
+        toolbar.pack_start(separator, False, False, 2)
 
         fit_button = self.add_tool_button(
             toolbar, "zoom-fit-best-symbolic", "Fit", "Fit the full phone screen", None
@@ -65,9 +75,72 @@ class MirrorViewer(Gtk.Window):
         )
         self.fullscreen_button.connect("clicked", self.toggle_fullscreen)
 
+        self.method_badge = Gtk.Label(label="DIRECT MIRROR")
+        self.method_badge.get_style_context().add_class("method-badge")
+        toolbar.pack_start(self.method_badge, False, False, 5)
+
         self.status = Gtk.Label(label="Connecting to phone…", xalign=1)
         self.status.get_style_context().add_class("status")
         toolbar.pack_end(self.status, True, True, 6)
+
+        tools_button = Gtk.MenuButton(label="Tools")
+        tools_button.set_tooltip_text("More direct-mirror and ADB actions")
+        tools_button.get_style_context().add_class("tool-menu-button")
+        tools_menu = Gtk.Menu()
+        tools_button.set_popup(tools_menu)
+        screenshot_item = Gtk.MenuItem.new_with_label("Save screenshot…")
+        screenshot_item.connect("activate", self.save_screenshot)
+        tools_menu.append(screenshot_item)
+        self.record_button = Gtk.MenuItem.new_with_label("Record mirror…")
+        self.record_button.connect("activate", self.toggle_recording)
+        tools_menu.append(self.record_button)
+        clipboard_item = Gtk.MenuItem.new_with_label("Send clipboard text…")
+        clipboard_item.connect("activate", self.send_clipboard)
+        tools_menu.append(clipboard_item)
+
+        quality_item = Gtk.MenuItem.new_with_label("Video quality")
+        quality_menu = Gtk.Menu()
+        quality_item.set_submenu(quality_menu)
+        tools_menu.append(quality_item)
+        quality_group = []
+        for quality_id, label, bitrate in (
+            ("low", "Low bandwidth", 700000),
+            ("balanced", "Balanced", 1500000),
+            ("high", "High", 3000000),
+        ):
+            item = Gtk.RadioMenuItem.new_with_label(quality_group, label)
+            if not quality_group:
+                quality_group = item.get_group()
+            item.set_active(quality_id == "balanced")
+            item.connect("toggled", self.on_quality_changed, bitrate)
+            quality_menu.append(item)
+
+        tools_menu.append(Gtk.SeparatorMenuItem())
+        adb_tools_item = Gtk.MenuItem.new_with_label("Open ADB tools…")
+        adb_tools_item.connect("activate", self.open_phone_tools)
+        tools_menu.append(adb_tools_item)
+        tools_menu.show_all()
+        toolbar.pack_end(tools_button, False, False, 2)
+
+        typing_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        typing_bar.set_border_width(7)
+        typing_bar.get_style_context().add_class("typing-bar")
+        root.pack_start(typing_bar, False, False, 0)
+        typing_label = Gtk.Label(label="TYPE")
+        typing_label.get_style_context().add_class("typing-label")
+        typing_bar.pack_start(typing_label, False, False, 2)
+        self.text_input = Gtk.Entry()
+        self.text_input.set_placeholder_text("Tap a phone text field, then type here")
+        self.text_input.set_tooltip_text(
+            "Text is pasted into the currently focused phone field. Press Enter to send."
+        )
+        self.text_input.set_hexpand(True)
+        self.text_input.connect("activate", self.send_typed_text)
+        typing_bar.pack_start(self.text_input, True, True, 0)
+        send_text_button = Gtk.Button.new_with_label("Send")
+        send_text_button.set_tooltip_text("Paste typed text into the focused phone field")
+        send_text_button.connect("clicked", self.send_typed_text)
+        typing_bar.pack_start(send_text_button, False, False, 0)
 
         self.video = Gtk.DrawingArea()
         self.video.set_can_focus(True)
@@ -106,13 +179,19 @@ class MirrorViewer(Gtk.Window):
         provider = Gtk.CssProvider()
         provider.load_from_data(
             b"""
-            .mirror-root { background-color: #111820; }
-            .toolbar { background-color: #1d2933; color: #eef4f7; }
-            .toolbar button { color: #eef4f7; background-image: none; background-color: #293945; border: 1px solid #405461; border-radius: 6px; padding: 6px 12px; }
-            .toolbar button:hover { background-color: #36515c; }
-            .toolbar button:active { background-color: #176f70; }
-            .status { color: #a9bac2; padding-right: 8px; }
-            .video-area { background-color: #05080b; }
+            .mirror-root { background-color: #0b1118; }
+            .toolbar, .action-bar, .typing-bar { background-color: #121d27; color: #e8f0f3; }
+            .toolbar button, .typing-bar button, .tool-menu-button { color: #e8f0f3; background-image: none; background-color: #1d2c38; border: 1px solid #304554; border-radius: 8px; padding: 5px 10px; }
+            .toolbar button:hover, .typing-bar button:hover, .tool-menu-button:hover { background-color: #294354; }
+            .toolbar button:active, .typing-bar button:active, .tool-menu-button:active { background-color: #167f78; }
+            .method-badge { color: #76e4cf; background-color: #12352f; border-radius: 10px; padding: 5px 9px; font-size: 9pt; font-weight: bold; }
+            .status { color: #9eb2bd; padding-right: 8px; }
+            .typing-label { color: #76e4cf; font-size: 9pt; font-weight: bold; }
+            .typing-bar entry { color: #edf4f6; background-color: #0d161e; border: 1px solid #304554; border-radius: 8px; padding: 7px 10px; }
+            menu { background-color: #121d27; color: #e8f0f3; border: 1px solid #304554; }
+            menu menuitem { padding: 7px 12px; }
+            menu menuitem:hover { background-color: #294354; }
+            .video-area { background-color: #070b0f; }
             """
         )
         Gtk.StyleContext.add_provider_for_screen(
@@ -132,8 +211,125 @@ class MirrorViewer(Gtk.Window):
         try:
             with self.send_lock:
                 self.connection.sendall((command + "\n").encode("ascii"))
+            return True
         except OSError:
             self.status.set_text("Phone disconnected")
+            return False
+
+    def on_quality_changed(self, item, bitrate):
+        if item.get_active():
+            self.send_command(f"QUALITY {bitrate}")
+
+    def save_screenshot(self, _button):
+        if self.frame_surface is None:
+            self.status.set_text("No phone frame to save yet")
+            return
+        dialog = Gtk.FileChooserDialog(
+            title="Save phone screenshot",
+            parent=self,
+            action=Gtk.FileChooserAction.SAVE,
+        )
+        dialog.add_buttons("Cancel", Gtk.ResponseType.CANCEL, "Save", Gtk.ResponseType.ACCEPT)
+        dialog.set_current_name("phone-screenshot.png")
+        if dialog.run() == Gtk.ResponseType.ACCEPT:
+            try:
+                self.frame_surface.write_to_png(dialog.get_filename())
+                self.status.set_text("Screenshot saved")
+            except OSError as error:
+                self.status.set_text(f"Screenshot failed: {error}")
+        dialog.destroy()
+
+    def toggle_recording(self, _button):
+        if self.record_process is not None:
+            self.stop_recording()
+            return
+        dialog = Gtk.FileChooserDialog(
+            title="Record phone mirror",
+            parent=self,
+            action=Gtk.FileChooserAction.SAVE,
+        )
+        dialog.add_buttons("Cancel", Gtk.ResponseType.CANCEL, "Record", Gtk.ResponseType.ACCEPT)
+        dialog.set_current_name("phone-mirror.mp4")
+        if dialog.run() == Gtk.ResponseType.ACCEPT:
+            filename = dialog.get_filename()
+            if not filename.lower().endswith(".mp4"):
+                filename += ".mp4"
+            try:
+                self.record_process = subprocess.Popen(
+                    [
+                        "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                        "-framerate", "30", "-f", "h264", "-i", "pipe:0",
+                        "-c:v", "copy", "-movflags", "+faststart", filename,
+                    ],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                self.record_button.set_label("Stop recording")
+                self.status.set_text("Recording mirror")
+            except OSError as error:
+                self.status.set_text(f"Could not start recording: {error}")
+        dialog.destroy()
+
+    def stop_recording(self):
+        process = self.record_process
+        self.record_process = None
+        self.record_button.set_label("Record mirror…")
+        if process is not None:
+            if process.stdin:
+                process.stdin.close()
+            try:
+                process.wait(timeout=10)
+                self.status.set_text("Recording saved")
+            except subprocess.TimeoutExpired:
+                process.terminate()
+                process.wait()
+                self.status.set_text("Recording stopped")
+
+    def send_clipboard(self, _button):
+        text = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).wait_for_text()
+        if not text:
+            self.status.set_text("PC clipboard is empty")
+            return
+        if len(text) > 48000:
+            self.status.set_text("Clipboard text is too large to send")
+            return
+        preview = text[:80] + ("…" if len(text) > 80 else "")
+        dialog = Gtk.MessageDialog(
+            transient_for=self,
+            flags=Gtk.DialogFlags.MODAL,
+            message_type=Gtk.MessageType.QUESTION,
+            buttons=Gtk.ButtonsType.YES_NO,
+            text="Send PC clipboard text to the phone?",
+        )
+        dialog.format_secondary_text(preview)
+        accepted = dialog.run() == Gtk.ResponseType.YES
+        dialog.destroy()
+        if accepted:
+            encoded = base64.b64encode(text.encode("utf-8")).decode("ascii")
+            self.send_command(f"CLIPBOARD {encoded}")
+
+    def send_typed_text(self, _widget):
+        text = self.text_input.get_text()
+        if not text:
+            return
+        if len(text.encode("utf-8")) > MAX_TYPED_TEXT_BYTES:
+            self.status.set_text("Text is too long to send at once")
+            return
+        encoded = base64.b64encode(text.encode("utf-8")).decode("ascii")
+        if self.send_command(f"TYPE {encoded}"):
+            self.text_input.set_text("")
+            self.status.set_text("Text sent · phone delivery is not confirmed")
+
+    def open_phone_tools(self, _button):
+        tools_path = pathlib.Path(__file__).with_name("rec-controls.py")
+        if not tools_path.is_file():
+            self.status.set_text("Phone tools panel is not installed")
+            return
+        try:
+            subprocess.Popen([sys.executable, str(tools_path)], start_new_session=True)
+        except OSError as error:
+            self.status.set_text(f"Could not open phone tools: {error}")
 
     def image_rect(self):
         allocation = self.video.get_allocation()
@@ -262,6 +458,11 @@ class MirrorViewer(Gtk.Window):
                 packet = receive_exact(self.connection, size)
                 if packet is None:
                     break
+                if self.record_process is not None and self.record_process.stdin:
+                    try:
+                        self.record_process.stdin.write(packet)
+                    except (BrokenPipeError, OSError):
+                        GLib.idle_add(self.stop_recording)
                 buffer = Gst.Buffer.new_allocate(None, size, None)
                 buffer.fill(0, packet)
                 self.source.emit("push-buffer", buffer)
@@ -279,6 +480,8 @@ class MirrorViewer(Gtk.Window):
 
     def on_destroy(self, *_args):
         self.closed = True
+        if self.record_process is not None:
+            self.stop_recording()
         self.pipeline.set_state(Gst.State.NULL)
         try:
             self.connection.shutdown(2)
