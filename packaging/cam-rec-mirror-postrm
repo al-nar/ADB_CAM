@@ -1,0 +1,35 @@
+#!/bin/sh
+set -eu
+
+case "${1:-}" in
+    remove|purge)
+        user=${SUDO_USER:-}
+        if [ -z "$user" ] || [ "$user" = root ] || ! command -v runuser >/dev/null 2>&1; then
+            exit 0
+        fi
+        uid=$(id -u "$user" 2>/dev/null || true)
+        home=$(getent passwd "$user" | cut -d: -f6)
+        [ -n "$uid" ] && [ -n "$home" ] || exit 0
+        runtime_dir="/run/user/$uid"
+        bus_address=${DBUS_SESSION_BUS_ADDRESS:-}
+        if [ -z "$bus_address" ] && [ -S "$runtime_dir/bus" ]; then
+            bus_address="unix:path=$runtime_dir/bus"
+        fi
+        [ -n "${DISPLAY:-}" ] && [ -n "$bus_address" ] || exit 0
+        runuser -u "$user" -- env \
+            HOME="$home" \
+            DISPLAY="$DISPLAY" \
+            XAUTHORITY="${XAUTHORITY:-$home/.Xauthority}" \
+            XDG_RUNTIME_DIR="$runtime_dir" \
+            DBUS_SESSION_BUS_ADDRESS="$bus_address" \
+            sh -c '
+                property="/commands/custom/<Primary><Shift>R"
+                command="/usr/lib/cam-rec/record-toggle.sh start"
+                current=$(xfconf-query -c xfce4-keyboard-shortcuts -p "$property" 2>/dev/null || true)
+                if [ "$current" = "$command" ]; then
+                    xfconf-query -c xfce4-keyboard-shortcuts -p "$property" -r
+                fi
+            ' || true
+        ;;
+esac
+exit 0

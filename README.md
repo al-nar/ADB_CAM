@@ -280,15 +280,20 @@ the installers with testers using a private file-sharing method. Do not grant
 testers source-repository access to deliver an app. Keep the repository
 private if its source must remain private.
 
-On Debian/Ubuntu, install the `.deb`:
+On Debian/Ubuntu, install the Linux desktop suite `.deb`:
 
 ```bash
-sudo apt install ./cam-rec-mirror_1.1.2_amd64.deb
+sudo apt install ./cam-rec-mirror_1.1.3_amd64.deb
 ```
 
-Then open **CAM_REC Phone Mirror** from the applications menu. The installer
-includes the Linux x86_64 mirror app and Android companion APK; it does not
-install ADB, Tailscale, or the phone app onto a connected device.
+This package includes both the Linux screen recorder and the phone mirror.
+On XFCE, installation configures `Ctrl+Shift+R` to start recording when
+installed from an XFCE terminal. If the shortcut could not be configured
+during installation, open an XFCE terminal and run
+`cam-rec-setup-shortcut`. You can always start recording with
+`record-toggle start`. Open **CAM_REC Phone Mirror** from the applications
+menu to mirror the phone. The package does not install Tailscale or install
+the companion app onto a connected phone.
 
 On Windows, run `CAM_REC-Windows-Setup-x64.exe` and use the Start menu
 shortcuts for **CAM_REC Screen Recorder**, **CAM_REC Phone Mirror**, and

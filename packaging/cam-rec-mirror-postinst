@@ -1,0 +1,40 @@
+#!/bin/sh
+set -eu
+
+if [ "${1:-}" != configure ]; then
+    exit 0
+fi
+
+user=${SUDO_USER:-}
+if [ -z "$user" ] || [ "$user" = root ] || ! command -v runuser >/dev/null 2>&1; then
+    echo "CAM_REC installed. In an XFCE terminal, run 'cam-rec-setup-shortcut' to enable Ctrl+Shift+R."
+    exit 0
+fi
+
+uid=$(id -u "$user" 2>/dev/null || true)
+home=$(getent passwd "$user" | cut -d: -f6)
+if [ -z "$uid" ] || [ -z "$home" ]; then
+    echo "CAM_REC installed. Run 'cam-rec-setup-shortcut' in your XFCE session to enable Ctrl+Shift+R."
+    exit 0
+fi
+
+runtime_dir="/run/user/$uid"
+bus_address=${DBUS_SESSION_BUS_ADDRESS:-}
+if [ -z "$bus_address" ] && [ -S "$runtime_dir/bus" ]; then
+    bus_address="unix:path=$runtime_dir/bus"
+fi
+
+if [ -n "${DISPLAY:-}" ] && [ -n "$bus_address" ]; then
+    if runuser -u "$user" -- env \
+        HOME="$home" \
+        DISPLAY="$DISPLAY" \
+        XAUTHORITY="${XAUTHORITY:-$home/.Xauthority}" \
+        XDG_RUNTIME_DIR="$runtime_dir" \
+        DBUS_SESSION_BUS_ADDRESS="$bus_address" \
+        /usr/bin/cam-rec-setup-shortcut
+    then
+        exit 0
+    fi
+fi
+
+echo "CAM_REC installed. In an XFCE terminal, run 'cam-rec-setup-shortcut' to enable Ctrl+Shift+R."
