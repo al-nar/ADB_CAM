@@ -53,13 +53,7 @@ jobs:
           Invoke-WebRequest https://dl.google.com/android/repository/platform-tools-latest-windows.zip -OutFile build\platform-tools.zip
           Expand-Archive -Path build\platform-tools.zip -DestinationPath build\platform-tools-extracted -Force
           Copy-Item build\platform-tools-extracted\platform-tools build\platform-tools -Recurse -Force
-          $release = Invoke-RestMethod -Headers @{
-            Authorization = "Bearer $env:GITHUB_TOKEN"
-            'User-Agent' = 'CAM_REC-build'
-          } https://api.github.com/repos/Genymobile/scrcpy/releases/latest
-          $asset = $release.assets | Where-Object { $_.name -match '^scrcpy-win64-.*\.zip$' } | Select-Object -First 1
-          if (-not $asset) { throw 'Could not find a scrcpy Windows x64 release archive.' }
-          Invoke-WebRequest $asset.browser_download_url -OutFile build\scrcpy.zip
+          Invoke-WebRequest https://github.com/Genymobile/scrcpy/releases/download/v5.0.1/scrcpy-win64-v5.0.1.zip -OutFile build\scrcpy.zip
           Expand-Archive -Path build\scrcpy.zip -DestinationPath build\scrcpy-extracted -Force
           $scrcpyDir = Get-ChildItem build\scrcpy-extracted -Directory | Select-Object -First 1
           New-Item -ItemType Directory -Force -Path build\scrcpy | Out-Null
