@@ -107,7 +107,7 @@ public final class MainActivity extends Activity {
         LinearLayout connectionCard = addCard(content, "01  ·  CONNECT",
                 "Enter the address and PIN shown on your computer.");
         hostInput = addField(connectionCard, "Computer IP address",
-                saved.getString("host", ""), android.text.InputType.TYPE_CLASS_TEXT
+                "", android.text.InputType.TYPE_CLASS_TEXT
                         | android.text.InputType.TYPE_TEXT_VARIATION_URI);
 
         LinearLayout connectionRow = new LinearLayout(this);
@@ -115,7 +115,7 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams rowParams = matchWrap();
         rowParams.topMargin = dp(12);
         connectionCard.addView(connectionRow, rowParams);
-        portInput = addField(connectionRow, "Port", saved.getString("port", "28743"),
+        portInput = addField(connectionRow, "Port", "",
                 android.text.InputType.TYPE_CLASS_NUMBER, 1f);
         pinInput = addField(connectionRow, "6-digit PIN", "",
                 android.text.InputType.TYPE_CLASS_NUMBER, 1f);
@@ -462,11 +462,6 @@ public final class MainActivity extends Activity {
         if (settings == null) {
             return;
         }
-        getPreferences(MODE_PRIVATE).edit()
-                .putString("host", settings.host)
-                .putString("port", Integer.toString(settings.port))
-                .apply();
-
         pendingHost = settings.host;
         pendingPort = settings.port;
         pendingPin = settings.pin;
@@ -489,10 +484,6 @@ public final class MainActivity extends Activity {
         if (settings == null) {
             return;
         }
-        getPreferences(MODE_PRIVATE).edit()
-                .putString("host", settings.host)
-                .putString("port", Integer.toString(settings.port))
-                .apply();
         try {
             PhonePresenceService.start(
                     this, settings.host, PhonePresenceService.PORT, settings.pin

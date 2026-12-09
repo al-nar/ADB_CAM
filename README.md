@@ -55,7 +55,8 @@ connecting. It keeps an authenticated background connection to the computer
 until you tap **Disconnect**; the persistent notification also has a
 Disconnect action. The receiver reports the phone as connected in standby.
 Screen sharing is a separate, explicitly approved action and can be stopped
-without dropping the standby connection. The PIN is not saved by the app.
+without dropping the standby connection. The IP, port, and PIN fields start
+blank and none of these connection details are saved by the app.
 
 #### Network and firewall setup
 
@@ -307,7 +308,7 @@ private if its source must remain private.
 On Debian/Ubuntu, install the Linux desktop suite `.deb`:
 
 ```bash
-sudo apt install ./cam-rec-mirror_1.1.5_amd64.deb
+sudo apt install ./cam-rec-mirror_1.1.6_amd64.deb
 ```
 
 This package includes both the Linux screen recorder and the phone mirror.
