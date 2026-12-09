@@ -34,8 +34,12 @@ import java.io.BufferedReader;
 import java.io.DataOutputStream;
 import java.io.InputStreamReader;
 import java.io.IOException;
+import java.net.ConnectException;
 import java.net.InetSocketAddress;
+import java.net.NoRouteToHostException;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
+import java.net.UnknownHostException;
 import java.nio.ByteBuffer;
 
 public final class MirrorService extends Service {
@@ -47,6 +51,53 @@ public final class MirrorService extends Service {
     private static final int FRAME_RATE = 30;
     private static final long RECONNECT_DELAY_MS = 2000;
     private static final long MAX_RECONNECT_DELAY_MS = 15000;
+    static final String STATE_IDLE = "IDLE";
+    static final String STATE_STARTING = "STARTING";
+    static final String STATE_CONNECTING = "CONNECTING";
+    static final String STATE_CONNECTED = "CONNECTED";
+    static final String STATE_RECONNECTING = "RECONNECTING";
+    static final String STATE_STOPPING = "STOPPING";
+    static final String STATE_STOPPED = "STOPPED";
+    static final String STATE_ERROR = "ERROR";
+    private static volatile String sessionState = STATE_IDLE;
+    private static volatile String sessionMessage =
+            "Ready to connect. Pairing PIN isn't saved.";
+    private static volatile MirrorService currentSession;
+
+    static boolean isSessionActive() {
+        return STATE_STARTING.equals(sessionState)
+                || STATE_CONNECTING.equals(sessionState)
+                || STATE_CONNECTED.equals(sessionState)
+                || STATE_RECONNECTING.equals(sessionState)
+                || STATE_STOPPING.equals(sessionState);
+    }
+
+    static String getSessionState() {
+        return sessionState;
+    }
+
+    static String getSessionMessage() {
+        return sessionMessage;
+    }
+
+    private static void setSessionState(String state, String message) {
+        sessionState = state;
+        sessionMessage = message;
+    }
+
+    private void updateSessionState(String state, String message) {
+        if (currentSession == this) {
+            setSessionState(state, message);
+        }
+    }
+
+    static void requestStop(Context context) {
+        if (!isSessionActive()) {
+            return;
+        }
+        setSessionState(STATE_STOPPING, "Stopping screen sharing…");
+        context.stopService(new Intent(context, MirrorService.class));
+    }
 
     static final String EXTRA_HOST = "host";
     static final String EXTRA_PORT = "port";
@@ -57,7 +108,9 @@ public final class MirrorService extends Service {
 
     private volatile boolean running;
     private volatile Socket socket;
+    private volatile Socket pendingSocket;
     private final Object connectionLock = new Object();
+    private boolean captureReleased;
     private MediaProjection projection;
     private VirtualDisplay virtualDisplay;
     private MediaCodec encoder;
@@ -70,16 +123,36 @@ public final class MirrorService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        if (intent == null || ACTION_STOP.equals(intent.getAction())) {
-            stopSelf();
+        currentSession = this;
+        if (intent != null && ACTION_STOP.equals(intent.getAction())) {
+            running = false;
+            updateSessionState(STATE_STOPPING, "Stopping screen sharing…");
+            disconnectReceiver();
+            stopForeground(STOP_FOREGROUND_REMOVE);
+            stopSelf(startId);
+            return START_NOT_STICKY;
+        }
+        if (intent == null) {
+            running = false;
+            updateSessionState(STATE_STOPPED, "Screen sharing stopped.");
+            stopSelf(startId);
             return START_NOT_STICKY;
         }
 
-        startForeground(
-                NOTIFICATION_ID,
-                buildNotification(),
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-        );
+        updateSessionState(STATE_STARTING, "Starting screen sharing…");
+        try {
+            startForeground(
+                    NOTIFICATION_ID,
+                    buildNotification(),
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            );
+        } catch (RuntimeException error) {
+            updateSessionState(
+                    STATE_ERROR, "Android could not start screen sharing: " + readableError(error)
+            );
+            stopSelf(startId);
+            return START_NOT_STICKY;
+        }
         String host = intent.getStringExtra(EXTRA_HOST);
         int port = intent.getIntExtra(EXTRA_PORT, 28743);
         String pin = intent.getStringExtra(EXTRA_PIN);
@@ -87,12 +160,17 @@ public final class MirrorService extends Service {
         int resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, android.app.Activity.RESULT_CANCELED);
         Intent resultData = (Intent) intent.getParcelableExtra(EXTRA_RESULT_DATA);
         if (host == null || pin == null || resultData == null
-            || resultCode != android.app.Activity.RESULT_OK) {
-            stopSelf();
+                || port < 1 || port > 65535
+                || resultCode != android.app.Activity.RESULT_OK) {
+            updateSessionState(
+                    STATE_ERROR, "Screen sharing could not start. Check the connection details."
+            );
+            stopSelf(startId);
             return START_NOT_STICKY;
         }
 
         running = true;
+        updateSessionState(STATE_CONNECTING, "Connecting to " + host + ":" + port + "…");
         PowerManager powerManager = (PowerManager) getSystemService(POWER_SERVICE);
         cpuWakeLock = powerManager.newWakeLock(
                 PowerManager.PARTIAL_WAKE_LOCK, "CAM_REC:MirrorStreaming"
@@ -154,6 +232,7 @@ public final class MirrorService extends Service {
     }
 
     private void streamScreen(String host, int port, String pin, int resultCode, Intent resultData) {
+        boolean connectedOnce = false;
         try {
             MediaProjectionManager manager =
                     (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
@@ -200,18 +279,90 @@ public final class MirrorService extends Service {
             long reconnectDelay = RECONNECT_DELAY_MS;
             while (running) {
                 try {
+                    if (connectedOnce) {
+                        updateSessionState(STATE_RECONNECTING,
+                                "Connection lost. Trying to reconnect to " + host + ":" + port + "…");
+                    } else {
+                        updateSessionState(STATE_CONNECTING,
+                                "Connecting to " + host + ":" + port + "…");
+                    }
                     connectReceiver(host, port, pin);
+                    connectedOnce = true;
                     reconnectDelay = RECONNECT_DELAY_MS;
+                    updateSessionState(STATE_CONNECTED, "Connected · screen sharing is live.");
                     publishConnectionState("Connected · mirror is active");
                     writeCodecConfig();
                     requestSyncFrame();
                     drainEncoder();
+                } catch (PairingException error) {
+                    if (!running) {
+                        break;
+                    }
+                    Log.w(TAG, "Mirror pairing failed", error);
+                    running = false;
+                    updateSessionState(STATE_ERROR, error.getMessage());
+                    break;
+                } catch (ConnectException error) {
+                    if (!running) {
+                        break;
+                    }
+                    Log.w(TAG, "Could not reach the mirror receiver", error);
+                    running = false;
+                    updateSessionState(STATE_ERROR,
+                            "No mirror receiver at " + host + ":" + port
+                                    + ". Check the computer address, port, and that its mirror app is running.");
+                    break;
+                } catch (UnknownHostException error) {
+                    if (!running) {
+                        break;
+                    }
+                    Log.w(TAG, "Invalid mirror receiver address", error);
+                    running = false;
+                    updateSessionState(STATE_ERROR,
+                            "Could not find " + host + ". Check the computer IP address.");
+                    break;
+                } catch (NoRouteToHostException error) {
+                    if (!running) {
+                        break;
+                    }
+                    Log.w(TAG, "No network route to mirror receiver", error);
+                    running = false;
+                    updateSessionState(STATE_ERROR,
+                            "The computer is unreachable. Check that both devices are on the same network.");
+                    break;
+                } catch (SocketTimeoutException error) {
+                    if (!running) {
+                        break;
+                    }
+                    Log.w(TAG, "Mirror receiver connection timed out", error);
+                    if (!connectedOnce) {
+                        running = false;
+                        updateSessionState(STATE_ERROR,
+                                "No response from " + host + ":" + port
+                                        + ". Check the mirror port, computer, and network.");
+                        break;
+                    }
+                    updateSessionState(STATE_RECONNECTING,
+                            "Connection timed out. Check the computer and port; retrying…");
+                    disconnectReceiver();
+                    sleepBeforeReconnect(reconnectDelay);
+                    reconnectDelay = Math.min(MAX_RECONNECT_DELAY_MS, reconnectDelay * 2);
                 } catch (IOException error) {
                     if (!running) {
                         break;
                     }
+                    if (!connectedOnce) {
+                        Log.w(TAG, "Could not connect to the mirror receiver", error);
+                        running = false;
+                        updateSessionState(STATE_ERROR,
+                                "Could not connect to " + host + ":" + port + ". "
+                                        + readableError(error) + " Check the address and mirror port.");
+                        break;
+                    }
                     Log.w(TAG, "Mirror connection lost; reconnecting", error);
                     disconnectReceiver();
+                    updateSessionState(STATE_RECONNECTING,
+                            "Connection lost. Trying to reconnect…");
                     publishConnectionState("Connection lost · reconnecting");
                     sleepBeforeReconnect(reconnectDelay);
                     reconnectDelay = Math.min(MAX_RECONNECT_DELAY_MS, reconnectDelay * 2);
@@ -219,15 +370,27 @@ public final class MirrorService extends Service {
             }
         } catch (Exception error) {
             Log.e(TAG, "Screen mirror stopped", error);
+            if (running) {
+                updateSessionState(STATE_ERROR, "Screen sharing stopped: " + readableError(error));
+            }
         } finally {
             running = false;
             releaseCapture();
+            if (!STATE_ERROR.equals(sessionState) && !STATE_STOPPED.equals(sessionState)) {
+                updateSessionState(STATE_STOPPED, "Screen sharing stopped.");
+            }
             stopSelf();
         }
     }
 
     private void connectReceiver(String host, int port, String pin) throws IOException {
         Socket newSocket = new Socket();
+        synchronized (connectionLock) {
+            if (!running) {
+                throw new IOException("Screen sharing was stopped.");
+            }
+            pendingSocket = newSocket;
+        }
         try {
             newSocket.connect(new InetSocketAddress(host, port), 10000);
             newSocket.setTcpNoDelay(true);
@@ -235,24 +398,41 @@ public final class MirrorService extends Service {
             newSocket.setSoTimeout(10000);
             newSocket.getOutputStream().write(("CAMREC/1 " + pin + "\n").getBytes("US-ASCII"));
             newSocket.getOutputStream().flush();
-            byte[] acknowledgement = new byte[3];
-            int ackLength = 0;
-            while (ackLength < acknowledgement.length) {
-                int received = newSocket.getInputStream().read(
-                        acknowledgement, ackLength, acknowledgement.length - ackLength
+            String acknowledgement;
+            try {
+                acknowledgement = readHandshakeLine(newSocket);
+            } catch (SocketTimeoutException error) {
+                throw new PairingException(
+                        "No response from " + host + ":" + port
+                                + ". Check the mirror port and that the desktop app is running."
                 );
-                if (received < 0) {
-                    throw new IOException("Receiver closed before confirming the PIN.");
-                }
-                ackLength += received;
             }
-            if (!"OK\n".equals(new String(acknowledgement, "US-ASCII"))) {
-                throw new IOException("Receiver rejected the address or pairing PIN.");
+            if (!"OK".equals(acknowledgement)) {
+                if ("ERR PIN".equals(acknowledgement)) {
+                    throw new PairingException("The computer rejected the PIN. Check it and try again.");
+                }
+                if ("ERR PROTOCOL".equals(acknowledgement)) {
+                    throw new PairingException(
+                            "This port is not a compatible CAM_REC mirror receiver. Check the port."
+                    );
+                }
+                if (acknowledgement.startsWith("HTTP/")) {
+                    throw new PairingException(
+                            "This port is serving a web page, not phone mirroring. Check the mirror port."
+                    );
+                }
+                throw new PairingException(
+                        "The computer returned an invalid response. Check the address and mirror port."
+                );
             }
             newSocket.setSoTimeout(0);
             DataOutputStream output = new DataOutputStream(newSocket.getOutputStream());
             synchronized (connectionLock) {
+                if (!running) {
+                    throw new IOException("Screen sharing was stopped.");
+                }
                 socket = newSocket;
+                pendingSocket = null;
                 streamOutput = output;
             }
             Thread controlThread = new Thread(
@@ -261,12 +441,49 @@ public final class MirrorService extends Service {
             controlThread.setDaemon(true);
             controlThread.start();
         } catch (IOException error) {
+            if (pendingSocket == newSocket) {
+                pendingSocket = null;
+            }
             try {
                 newSocket.close();
             } catch (IOException closeError) {
                 error.addSuppressed(closeError);
             }
             throw error;
+        }
+    }
+
+    private String readHandshakeLine(Socket connection) throws IOException {
+        StringBuilder line = new StringBuilder();
+        while (line.length() < 128) {
+            int value = connection.getInputStream().read();
+            if (value < 0) {
+                if (line.length() == 0) {
+                    throw new PairingException(
+                            "The computer closed the connection. Check the mirror port and PIN."
+                    );
+                }
+                break;
+            }
+            if (value == '\n') {
+                return line.toString().replace("\r", "");
+            }
+            line.append((char) value);
+        }
+        throw new PairingException(
+                "The computer returned an invalid pairing response. Check the mirror port."
+        );
+    }
+
+    private String readableError(Exception error) {
+        String message = error.getMessage();
+        return message == null || message.trim().isEmpty()
+                ? error.getClass().getSimpleName() : message;
+    }
+
+    private static final class PairingException extends IOException {
+        PairingException(String message) {
+            super(message);
         }
     }
 
@@ -381,6 +598,7 @@ public final class MirrorService extends Service {
                 if ("DISCONNECT".equals(command)) {
                     Log.i(TAG, "Mirror disconnected by the desktop viewer.");
                     running = false;
+                    updateSessionState(STATE_STOPPED, "The computer stopped screen sharing.");
                     stopSelf();
                     return;
                 }
@@ -503,7 +721,11 @@ public final class MirrorService extends Service {
         return source;
     }
 
-    private void releaseCapture() {
+    private synchronized void releaseCapture() {
+        if (captureReleased) {
+            return;
+        }
+        captureReleased = true;
         disconnectReceiver();
         if (virtualDisplay != null) {
             virtualDisplay.release();
@@ -540,14 +762,24 @@ public final class MirrorService extends Service {
 
     private void disconnectReceiver() {
         Socket activeSocket;
+        Socket connectingSocket;
         synchronized (connectionLock) {
             activeSocket = socket;
             socket = null;
+            connectingSocket = pendingSocket;
+            pendingSocket = null;
             streamOutput = null;
         }
-        if (activeSocket != null) {
+        closeSocket(activeSocket);
+        if (connectingSocket != activeSocket) {
+            closeSocket(connectingSocket);
+        }
+    }
+
+    private void closeSocket(Socket target) {
+        if (target != null) {
             try {
-                activeSocket.close();
+                target.close();
             } catch (IOException error) {
                 Log.w(TAG, "Could not close the old receiver connection", error);
             }
@@ -557,6 +789,12 @@ public final class MirrorService extends Service {
     @Override
     public void onDestroy() {
         running = false;
+        if (currentSession == this) {
+            if (!STATE_ERROR.equals(sessionState) && !STATE_STOPPED.equals(sessionState)) {
+                setSessionState(STATE_STOPPED, "Screen sharing stopped.");
+            }
+            currentSession = null;
+        }
         releaseCapture();
         super.onDestroy();
     }

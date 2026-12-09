@@ -1,5 +1,7 @@
 __pycache__/
 *.py[cod]
+build/
+dist/
 android/.gradle/
 android/build/
 android/app/build/

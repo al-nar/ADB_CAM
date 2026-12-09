@@ -8,6 +8,7 @@ import select
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import tkinter as tk
@@ -18,15 +19,28 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 from urllib.parse import quote, urlencode, urlparse
 
 
-SCRIPT = Path(__file__).with_name("record-toggle.sh")
-ADB = shutil.which("adb")
-AAPT = shutil.which("aapt")
-RUN_DIR = os.path.join(
-    os.environ.get("XDG_RUNTIME_DIR", "/tmp"), f"screen_rec_{os.getuid()}"
+WINDOWS = os.name == "nt"
+APP_DIRECTORY = (
+    Path(sys.executable).resolve().parent
+    if getattr(sys, "frozen", False)
+    else Path(__file__).resolve().parent
 )
+SCRIPT = APP_DIRECTORY / ("record-toggle.exe" if WINDOWS else "record-toggle.sh")
+ADB = shutil.which("adb") or (
+    str(APP_DIRECTORY / "platform-tools" / "adb.exe") if WINDOWS else None
+)
+AAPT = shutil.which("aapt")
+if WINDOWS:
+    APP_DATA = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "CAM_REC"
+    RUN_DIR = str(APP_DATA / "run")
+    STATE_FILE = APP_DATA / "control-state.json"
+else:
+    RUN_DIR = os.path.join(
+        os.environ.get("XDG_RUNTIME_DIR", "/tmp"), f"screen_rec_{os.getuid()}"
+    )
+    STATE_FILE = Path.home() / ".config" / "cam-rec" / "control-state.json"
 SESSION_FILE = os.path.join(RUN_DIR, "session")
 PAUSE_FILE = os.path.join(RUN_DIR, "paused")
-STATE_FILE = Path.home() / ".config" / "cam-rec" / "control-state.json"
 
 PHONE_KEYS = (
     ("Home", 3),
@@ -112,6 +126,26 @@ ROWS = (
 )
 
 
+def launch_detached(command, **kwargs):
+    if WINDOWS:
+        kwargs.pop("start_new_session", None)
+        kwargs.setdefault(
+            "creationflags",
+            getattr(subprocess, "DETACHED_PROCESS", 0)
+            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+        )
+    else:
+        kwargs.setdefault("start_new_session", True)
+    return subprocess.Popen(command, **kwargs)
+
+
+def open_local_path(path):
+    if WINDOWS:
+        os.startfile(path)
+    else:
+        launch_detached(["xdg-open", str(path)])
+
+
 class ControlPanel:
     def __init__(self, root):
         self.root = root
@@ -139,7 +173,7 @@ class ControlPanel:
         self.app_metadata_cache = {}
         self.screen_preview_bounds = (0, 0, 240, 400)
         self.screen_preview_image = None
-        root.title("CAM_REC controls")
+        root.title("CAM_REC Phone Controls" if WINDOWS else "CAM_REC controls")
         root.resizable(True, True)
 
         shell = tk.Frame(root)
@@ -166,17 +200,25 @@ class ControlPanel:
         else:
             phone_key_columns = 4
 
-        tk.Label(self.content, text="CAM_REC controls", font=("Sans", 16, "bold")).pack(
+        tk.Label(
+            self.content,
+            text="CAM_REC Phone Controls" if WINDOWS else "CAM_REC controls",
+            font=("Sans", 16, "bold"),
+        ).pack(
             anchor="w", padx=16, pady=(14, 2)
         )
         tk.Label(
             self.content,
-            text="Click an action, or use its shortcut while recording.",
+            text=(
+                "Choose a connected phone to manage apps, files, and device settings."
+                if WINDOWS
+                else "Click an action, or use its shortcut while recording."
+            ),
             fg="#555555",
         ).pack(anchor="w", padx=16, pady=(0, 10))
 
         self.actions = {}
-        for label, command, description, shortcut in ROWS:
+        for label, command, description, shortcut in (() if WINDOWS else ROWS):
             row = tk.Frame(self.content)
             row.pack(fill="x", padx=16, pady=3)
             button = tk.Button(
@@ -613,7 +655,7 @@ class ControlPanel:
             )
             return
         try:
-            subprocess.Popen(["xdg-open", str(path)], start_new_session=True)
+            open_local_path(path)
         except OSError as error:
             messagebox.showerror(
                 "Open saved file", f"Could not open {path}:\n{error}",
@@ -805,7 +847,9 @@ class ControlPanel:
 
     def run_action(self, command):
         try:
-            subprocess.Popen([str(SCRIPT), *command], start_new_session=True)
+            if WINDOWS:
+                raise OSError("Recording controls are available from the CAM_REC app.")
+            launch_detached([str(SCRIPT), *command])
         except OSError as error:
             messagebox.showerror(
                 "CAM_REC controls",
@@ -1326,6 +1370,31 @@ class ControlPanel:
         self.transfer_progress.configure(mode="indeterminate")
         self.transfer_progress.start(12)
         self.root.update_idletasks()
+        if WINDOWS:
+            try:
+                result = subprocess.run(
+                    command,
+                    capture_output=True,
+                    timeout=timeout,
+                    check=False,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+            except (OSError, subprocess.TimeoutExpired) as error:
+                self.transfer_progress.stop()
+                self.transfer_progress.configure(mode="determinate")
+                self.transfer_status.configure(text=f"{operation.title()} failed: {error}")
+                raise
+            details = (result.stdout + result.stderr).decode(errors="replace").strip()
+            self.transfer_progress.stop()
+            self.transfer_progress.configure(mode="determinate")
+            if result.returncode:
+                self.transfer_status.configure(text=f"{operation.title()} failed.")
+                raise subprocess.CalledProcessError(
+                    result.returncode, command, output=details, stderr=details
+                )
+            self.transfer_progress.configure(value=100)
+            self.transfer_status.configure(text=f"{operation.title()} complete.")
+            return details
         try:
             process = subprocess.Popen(
                 command,
@@ -1913,16 +1982,21 @@ class ControlPanel:
         if not serial:
             return
         scrcpy = shutil.which("scrcpy")
+        if WINDOWS:
+            bundled_scrcpy = APP_DIRECTORY / "scrcpy" / "scrcpy.exe"
+            if bundled_scrcpy.is_file():
+                scrcpy = str(bundled_scrcpy)
         if not scrcpy:
             messagebox.showerror(
                 "Launch scrcpy",
-                "scrcpy is not installed. Install it from your Linux distribution's package manager.",
+                "scrcpy is not installed. Install it from your package manager.",
                 parent=self.root,
             )
             return
         try:
-            process = subprocess.Popen(
-                [scrcpy, "-s", serial], start_new_session=True,
+            process = launch_detached(
+                [scrcpy, "-s", serial],
+                cwd=str(Path(scrcpy).parent),
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             )
         except OSError as error:
@@ -2520,6 +2594,8 @@ class ControlPanel:
             )
 
     def refresh(self):
+        if WINDOWS:
+            return
         recording = os.path.exists(SESSION_FILE)
         self.actions["start"].configure(state="disabled" if recording else "normal")
         for action in (

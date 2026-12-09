@@ -1,18 +1,24 @@
 package org.camrec.directmirror;
 
+import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.Activity;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
-import android.content.ComponentName;
+import android.content.SharedPreferences;
+import android.content.res.ColorStateList;
 import android.graphics.Color;
+import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
-import android.accessibilityservice.AccessibilityServiceInfo;
-import android.view.accessibility.AccessibilityManager;
 import android.media.projection.MediaProjectionManager;
 import android.os.Bundle;
 import android.provider.Settings;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.Gravity;
+import android.view.View;
 import android.view.ViewGroup;
+import android.view.accessibility.AccessibilityManager;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
@@ -22,121 +28,254 @@ import android.widget.TextView;
 
 public final class MainActivity extends Activity {
     private static final int REQUEST_CAPTURE = 4101;
+    private static final int BACKGROUND = Color.rgb(11, 17, 24);
+    private static final int CARD = Color.rgb(18, 29, 39);
+    private static final int FIELD = Color.rgb(10, 17, 23);
+    private static final int TEXT = Color.rgb(237, 244, 246);
+    private static final int MUTED = Color.rgb(158, 178, 188);
+    private static final int ACCENT = Color.rgb(91, 224, 195);
+    private static final int WARNING = Color.rgb(246, 190, 113);
+    private static final long SESSION_REFRESH_MS = 500;
 
     private EditText hostInput;
     private EditText portInput;
     private EditText pinInput;
     private TextView status;
+    private TextView statusIndicator;
     private TextView controlsStatus;
+    private TextView sessionStatus;
     private Button enableControls;
+    private Button startButton;
+    private Button stopButton;
     private CheckBox keepAwake;
+    private boolean capturePending;
+    private String pendingHost;
+    private String pendingPin;
+    private int pendingPort;
+    private String displayedSessionState;
+    private String displayedSessionMessage;
+    private final Handler uiHandler = new Handler(Looper.getMainLooper());
+    private final Runnable sessionRefresh = new Runnable() {
+        @Override
+        public void run() {
+            if (!isFinishing()) {
+                refreshSessionState();
+                uiHandler.postDelayed(this, SESSION_REFRESH_MS);
+            }
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        getWindow().setStatusBarColor(BACKGROUND);
+        getWindow().setNavigationBarColor(BACKGROUND);
+        getWindow().setStatusBarContrastEnforced(false);
+        getWindow().setNavigationBarContrastEnforced(false);
 
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
-        scroll.setBackgroundColor(Color.rgb(15, 24, 31));
-        LinearLayout layout = new LinearLayout(this);
-        layout.setOrientation(LinearLayout.VERTICAL);
-        layout.setPadding(dp(24), dp(28), dp(24), dp(24));
-        scroll.addView(layout);
+        scroll.setClipToPadding(false);
+        scroll.setBackgroundColor(BACKGROUND);
 
-        TextView eyebrow = new TextView(this);
-        eyebrow.setText("CAM_REC  /  DIRECT CONNECTION");
-        eyebrow.setTextColor(Color.rgb(81, 211, 190));
-        eyebrow.setTextSize(12);
-        layout.addView(eyebrow, matchWrap());
-
-        TextView title = new TextView(this);
-        title.setText("Phone mirror");
-        title.setTextColor(Color.rgb(242, 247, 248));
-        title.setTextSize(30);
-        title.setPadding(0, dp(6), 0, dp(8));
-        layout.addView(title, matchWrap());
-
-        TextView instructions = new TextView(this);
-        instructions.setText("Enter the IP, port, and PIN from adb-cam mirror. Use Tailscale IP remotely.");
-        instructions.setTextColor(Color.rgb(177, 194, 201));
-        instructions.setTextSize(15);
-        instructions.setPadding(0, 0, 0, dp(24));
-        layout.addView(instructions, matchWrap());
-
-        Button setupGuide = new Button(this);
-        setupGuide.setText("First-time setup");
-        setupGuide.setOnClickListener(view -> showSetupGuide());
-        styleButton(setupGuide, Color.rgb(29, 44, 56), Color.rgb(226, 238, 241));
-        layout.addView(setupGuide, matchWrap());
-
-        addSectionTitle(layout, "RECEIVER");
-        android.content.SharedPreferences saved = getPreferences(MODE_PRIVATE);
-        hostInput = addField(layout, "Computer IP address", saved.getString("host", ""));
-        portInput = addField(layout, "Port", saved.getString("port", "28743"));
-        portInput.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
-        pinInput = addField(layout, "Six-digit pairing PIN", "");
-        pinInput.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
-
-        addSectionTitle(layout, "PHONE NAVIGATION");
-        TextView controlsHelp = new TextView(this);
-        controlsHelp.setText("Enable phone controls for taps, swipes, Back, Home, and Recents.");
-        controlsHelp.setTextColor(Color.rgb(177, 194, 201));
-        controlsHelp.setTextSize(14);
-        controlsHelp.setPadding(0, 0, 0, dp(8));
-        layout.addView(controlsHelp, matchWrap());
-
-        controlsStatus = new TextView(this);
-        controlsStatus.setTextColor(Color.rgb(177, 194, 201));
-        controlsStatus.setTextSize(14);
-        controlsStatus.setPadding(0, 0, 0, dp(8));
-        layout.addView(controlsStatus, matchWrap());
-
-        enableControls = new Button(this);
-        enableControls.setText("Enable phone controls");
-        enableControls.setOnClickListener(view -> startActivity(
-            new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(20), dp(18), dp(20), dp(28));
+        scroll.addView(content, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ));
-        styleButton(enableControls, Color.rgb(38, 57, 65), Color.rgb(226, 238, 241));
-        layout.addView(enableControls, matchWrap());
 
-        keepAwake = new CheckBox(this);
-        keepAwake.setText("Keep phone screen awake while mirroring (uses more battery)");
-        keepAwake.setTextColor(Color.rgb(177, 194, 201));
-        keepAwake.setButtonTintList(android.content.res.ColorStateList.valueOf(
-                Color.rgb(81, 211, 190)
-        ));
-        keepAwake.setChecked(getPreferences(MODE_PRIVATE)
-                .getBoolean("keep_awake", false));
-        keepAwake.setOnCheckedChangeListener((button, checked) ->
-                getPreferences(MODE_PRIVATE).edit().putBoolean("keep_awake", checked).apply());
-        layout.addView(keepAwake, matchWrap());
+        addHeader(content);
+        TextView heading = text("Your phone on desktop", 25, TEXT, true);
+        heading.setPadding(0, dp(22), 0, dp(6));
+        content.addView(heading, matchWrap());
+        TextView intro = text(
+                "Mirror your phone. Control it from your computer.",
+                14, MUTED, false
+        );
+        intro.setLineSpacing(dp(3), 1f);
+        intro.setPadding(0, 0, 0, dp(18));
+        content.addView(intro, matchWrap());
 
-        Button start = new Button(this);
-        start.setText("Start mirroring");
-        start.setOnClickListener(view -> requestScreenCapture());
-        styleButton(start, Color.rgb(45, 193, 167), Color.rgb(7, 29, 32));
-        LinearLayout.LayoutParams startParams = matchWrap();
-        startParams.topMargin = dp(12);
-        layout.addView(start, startParams);
+        SharedPreferences saved = getPreferences(MODE_PRIVATE);
+        LinearLayout connectionCard = addCard(content, "01  ·  CONNECT",
+                "Enter the address and PIN shown on your computer.");
+        hostInput = addField(connectionCard, "Computer IP address",
+                saved.getString("host", ""), android.text.InputType.TYPE_CLASS_TEXT
+                        | android.text.InputType.TYPE_TEXT_VARIATION_URI);
 
-        Button stop = new Button(this);
-        stop.setText("Stop mirroring");
-        stop.setOnClickListener(view -> {
-            stopService(new Intent(this, MirrorService.class));
-            status.setText("Mirror stopped.");
+        LinearLayout connectionRow = new LinearLayout(this);
+        connectionRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams rowParams = matchWrap();
+        rowParams.topMargin = dp(12);
+        connectionCard.addView(connectionRow, rowParams);
+        portInput = addField(connectionRow, "Port", saved.getString("port", "28743"),
+                android.text.InputType.TYPE_CLASS_NUMBER, 1f);
+        pinInput = addField(connectionRow, "6-digit PIN", "",
+                android.text.InputType.TYPE_CLASS_NUMBER, 1f);
+        portInput.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_NEXT);
+        pinInput.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
+        pinInput.setFilters(new android.text.InputFilter[]{
+                new android.text.InputFilter.LengthFilter(6)
         });
-        styleButton(stop, Color.rgb(38, 48, 55), Color.rgb(226, 238, 241));
-        layout.addView(stop, matchWrap());
 
-        status = new TextView(this);
-        status.setText("Screen sharing requires your approval each session. The PIN is temporary and is never saved.");
-        status.setTextSize(14);
-        status.setTextColor(Color.rgb(177, 194, 201));
-        status.setPadding(0, dp(16), 0, dp(10));
-        layout.addView(status, matchWrap());
+        LinearLayout controlsCard = addCard(content, "02  ·  PHONE CONTROLS",
+                "Allow taps, swipes, navigation, and typing from your PC.");
+        controlsStatus = text("", 13, MUTED, false);
+        controlsStatus.setPadding(0, dp(14), 0, dp(10));
+        controlsCard.addView(controlsStatus, matchWrap());
+        enableControls = makeButton("", CARD, TEXT);
+        enableControls.setOnClickListener(view ->
+                startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
+        controlsCard.addView(enableControls, matchWrap());
+
+        LinearLayout sessionCard = addCard(content, "03  ·  SCREEN SHARING",
+                "Approve screen sharing each time you connect.");
+        keepAwake = new CheckBox(this);
+        keepAwake.setText("Keep screen awake");
+        keepAwake.setTextColor(TEXT);
+        keepAwake.setTextSize(14);
+        keepAwake.setButtonTintList(new ColorStateList(
+                new int[][]{new int[]{android.R.attr.state_checked}, new int[]{}},
+                new int[]{ACCENT, MUTED}
+        ));
+        keepAwake.setChecked(saved.getBoolean("keep_awake", false));
+        keepAwake.setOnCheckedChangeListener((button, checked) ->
+                saved.edit().putBoolean("keep_awake", checked).apply());
+        sessionCard.addView(keepAwake, matchWrap());
+        TextView batteryNote = text("Uses more battery.", 12, MUTED, false);
+        batteryNote.setPadding(dp(34), 0, 0, dp(14));
+        sessionCard.addView(batteryNote, matchWrap());
+
+        startButton = makeButton("Start mirroring", ACCENT, Color.rgb(7, 29, 32));
+        startButton.setOnClickListener(view -> requestScreenCapture());
+        sessionCard.addView(startButton, matchWrap());
+        stopButton = makeButton("Stop mirroring", Color.rgb(37, 49, 58), TEXT);
+        LinearLayout.LayoutParams stopParams = matchWrap();
+        stopParams.topMargin = dp(9);
+        sessionCard.addView(stopButton, stopParams);
+        stopButton.setOnClickListener(view -> stopMirroring());
+        sessionStatus = text("", 12, MUTED, false);
+        sessionStatus.setGravity(Gravity.CENTER);
+        sessionStatus.setPadding(0, dp(12), 0, 0);
+        sessionCard.addView(sessionStatus, matchWrap());
+
+        LinearLayout statusCard = new LinearLayout(this);
+        statusCard.setGravity(Gravity.CENTER_VERTICAL);
+        statusCard.setPadding(dp(15), dp(13), dp(15), dp(13));
+        statusCard.setBackground(rounded(CARD, dp(16), Color.rgb(34, 52, 64)));
+        LinearLayout.LayoutParams statusParams = matchWrap();
+        statusParams.topMargin = dp(14);
+        content.addView(statusCard, statusParams);
+        statusIndicator = text("●", 13, MUTED, true);
+        statusCard.addView(statusIndicator, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+        status = text("Ready to connect. Pairing PIN isn't saved.", 13, MUTED, false);
+        status.setPadding(dp(10), 0, 0, 0);
+        statusCard.addView(status, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+        ));
+
+        Button setupGuide = makeButton("Setup & privacy guide", Color.TRANSPARENT, ACCENT);
+        setupGuide.setOnClickListener(view -> showSetupGuide());
+        LinearLayout.LayoutParams guideParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        guideParams.topMargin = dp(8);
+        content.addView(setupGuide, guideParams);
 
         setContentView(scroll);
+        if (savedInstanceState != null) {
+            capturePending = savedInstanceState.getBoolean("capture_pending", false);
+            pendingHost = savedInstanceState.getString("pending_host");
+            pendingPort = savedInstanceState.getInt("pending_port");
+            pendingPin = savedInstanceState.getString("pending_pin");
+        }
         refreshControlsState();
+        refreshSessionState();
+    }
+
+    private void addHeader(LinearLayout parent) {
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        parent.addView(header, matchWrap());
+
+        TextView mark = text("CR", 15, Color.rgb(7, 29, 32), true);
+        mark.setGravity(Gravity.CENTER);
+        mark.setBackground(rounded(ACCENT, dp(13), Color.TRANSPARENT));
+        header.addView(mark, new LinearLayout.LayoutParams(dp(42), dp(42)));
+
+        LinearLayout brand = new LinearLayout(this);
+        brand.setOrientation(LinearLayout.VERTICAL);
+        brand.setPadding(dp(11), 0, 0, 0);
+        header.addView(brand, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+        ));
+        brand.addView(text("CAM_REC", 15, TEXT, true), matchWrap());
+        brand.addView(text("DIRECT MIRROR", 10, MUTED, true), matchWrap());
+
+    }
+
+    private LinearLayout addCard(LinearLayout parent, String title, String description) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(17), dp(17), dp(17), dp(17));
+        card.setBackground(rounded(CARD, dp(19), Color.rgb(34, 52, 64)));
+        card.setElevation(dp(2));
+        LinearLayout.LayoutParams cardParams = matchWrap();
+        cardParams.bottomMargin = dp(12);
+        parent.addView(card, cardParams);
+
+        TextView heading = text(title, 11, ACCENT, true);
+        card.addView(heading, matchWrap());
+        TextView supporting = text(description, 13, MUTED, false);
+        supporting.setLineSpacing(dp(2), 1f);
+        supporting.setPadding(0, dp(7), 0, dp(8));
+        card.addView(supporting, matchWrap());
+        return card;
+    }
+
+    private EditText addField(LinearLayout parent, String label, String value, int inputType) {
+        return addField(parent, label, value, inputType, 0f);
+    }
+
+    private EditText addField(
+            LinearLayout parent, String label, String value, int inputType, float weight
+    ) {
+        LinearLayout fieldGroup = new LinearLayout(this);
+        fieldGroup.setOrientation(LinearLayout.VERTICAL);
+        if (weight > 0) {
+            LinearLayout.LayoutParams groupParams = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, weight
+            );
+            groupParams.leftMargin = dp(4);
+            groupParams.rightMargin = dp(4);
+            parent.addView(fieldGroup, groupParams);
+        } else {
+            parent.addView(fieldGroup, matchWrap());
+        }
+
+        TextView caption = text(label, 12, MUTED, false);
+        caption.setPadding(0, 0, 0, dp(6));
+        fieldGroup.addView(caption, matchWrap());
+
+        EditText field = new EditText(this);
+        field.setSingleLine(true);
+        field.setText(value);
+        field.setHint(label);
+        field.setTextColor(TEXT);
+        field.setHintTextColor(Color.rgb(109, 130, 140));
+        field.setTextSize(15);
+        field.setInputType(inputType);
+        field.setPadding(dp(13), dp(11), dp(13), dp(11));
+        field.setBackground(rounded(FIELD, dp(12), Color.rgb(43, 62, 73)));
+        field.setSelectAllOnFocus(false);
+        fieldGroup.addView(field, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(50)
+        ));
+        return field;
     }
 
     @Override
@@ -144,18 +283,93 @@ public final class MainActivity extends Activity {
         super.onResume();
         if (controlsStatus != null) {
             refreshControlsState();
+            refreshSessionState();
+            uiHandler.removeCallbacks(sessionRefresh);
+            uiHandler.post(sessionRefresh);
         }
+    }
+
+    @Override
+    protected void onPause() {
+        uiHandler.removeCallbacks(sessionRefresh);
+        super.onPause();
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        outState.putBoolean("capture_pending", capturePending);
+        outState.putString("pending_host", pendingHost);
+        outState.putInt("pending_port", pendingPort);
+        outState.putString("pending_pin", pendingPin);
+        super.onSaveInstanceState(outState);
     }
 
     private void refreshControlsState() {
         boolean enabled = isPhoneControlsEnabled();
         controlsStatus.setText(enabled
-                ? "Phone navigation and typing: enabled"
-                : "Phone navigation and typing: disabled. Mirroring still works, but remote controls need this service.");
-        controlsStatus.setTextColor(enabled
-                ? Color.rgb(81, 211, 190)
-                : Color.rgb(242, 190, 113));
-        enableControls.setText(enabled ? "Phone controls enabled · manage" : "Enable phone controls");
+                ? "Ready  ·  controls enabled"
+                : "Off  ·  mirroring works without controls.");
+        controlsStatus.setTextColor(enabled ? ACCENT : WARNING);
+        enableControls.setText(enabled ? "Manage phone controls" : "Enable phone controls");
+    }
+
+    private void refreshSessionState() {
+        String state = MirrorService.getSessionState();
+        String message = MirrorService.getSessionMessage();
+        boolean sessionStatusChanged = !state.equals(displayedSessionState)
+                || !message.equals(displayedSessionMessage);
+        displayedSessionState = state;
+        displayedSessionMessage = message;
+        boolean active = MirrorService.isSessionActive();
+        boolean fieldsLocked = active || capturePending;
+        hostInput.setEnabled(!fieldsLocked);
+        portInput.setEnabled(!fieldsLocked);
+        pinInput.setEnabled(!fieldsLocked);
+        float fieldAlpha = fieldsLocked ? 0.58f : 1f;
+        hostInput.setAlpha(fieldAlpha);
+        portInput.setAlpha(fieldAlpha);
+        pinInput.setAlpha(fieldAlpha);
+
+        startButton.setEnabled(!fieldsLocked);
+        startButton.setAlpha(fieldsLocked ? 0.55f : 1f);
+        boolean stopping = MirrorService.STATE_STOPPING.equals(state);
+        stopButton.setEnabled(active && !stopping);
+        stopButton.setAlpha(active && !stopping ? 1f : 0.55f);
+        if (capturePending) {
+            sessionStatus.setText("Waiting for screen-sharing approval…");
+            sessionStatus.setTextColor(WARNING);
+        } else if (MirrorService.STATE_CONNECTED.equals(state)) {
+            sessionStatus.setText("Connected · sharing live.");
+            sessionStatus.setTextColor(ACCENT);
+        } else if (MirrorService.STATE_CONNECTING.equals(state)
+                || MirrorService.STATE_STARTING.equals(state)) {
+            sessionStatus.setText("Connecting to your computer…");
+            sessionStatus.setTextColor(WARNING);
+        } else if (MirrorService.STATE_RECONNECTING.equals(state)) {
+            sessionStatus.setText("Connection lost · trying to reconnect…");
+            sessionStatus.setTextColor(WARNING);
+        } else if (stopping) {
+            sessionStatus.setText("Stopping screen sharing…");
+            sessionStatus.setTextColor(WARNING);
+        } else {
+            sessionStatus.setText("Not sharing");
+            sessionStatus.setTextColor(MUTED);
+        }
+        if (!sessionStatusChanged) {
+            return;
+        }
+        if (MirrorService.STATE_ERROR.equals(state)) {
+            setStatus(message, false);
+        } else if (MirrorService.STATE_CONNECTED.equals(state)) {
+            setStatus(message, true);
+        } else if (MirrorService.STATE_CONNECTING.equals(state)
+                || MirrorService.STATE_STARTING.equals(state)
+                || MirrorService.STATE_RECONNECTING.equals(state)
+                || stopping) {
+            setStatus(message, false);
+        } else if (MirrorService.STATE_STOPPED.equals(state)) {
+            setStatus(message, true);
+        }
     }
 
     private boolean isPhoneControlsEnabled() {
@@ -180,89 +394,86 @@ public final class MainActivity extends Activity {
         new android.app.AlertDialog.Builder(this)
                 .setTitle("Connect and control your phone")
                 .setMessage(
-                        "1. On your computer, run adb-cam mirror and keep it open.\n\n"
-                        + "2. Enter the computer address, port, and temporary PIN shown there. "
-                        + "The app remembers only the address and port; it never stores the PIN.\n\n"
-                        + "3. Approve Android's screen-sharing prompt. Stop sharing any time from "
-                        + "the persistent notification. Once started, the foreground session is "
-                        + "designed to continue if this setup screen is closed or swiped from Recents. "
-                        + "It keeps CPU and Wi-Fi active with the display locked, which uses battery. "
-                        + "For long sessions, allow CAM_REC background activity/autostart and set its "
-                        + "battery use to Unrestricted if your phone offers those settings.\n\n"
-                        + "4. For taps, swipes, navigation, and typing, enable CAM_REC Phone controls "
-                        + "in Accessibility settings. This permission allows the paired viewer to "
-                        + "perform those actions and edit the focused text field when you type "
-                        + "normally on the computer keyboard.\n\n"
-                        + "The optional keep-awake setting can prevent the phone display from "
-                        + "sleeping during a mirror session and uses extra battery.\n\n"
-                        + "If the network drops, the session retries the receiver using the current PIN. "
-                        + "Keep the receiver running; it will reopen the viewer when the phone reconnects. "
-                        + "Android force-stop, reboot, or revoking screen sharing ends the session and "
-                        + "requires starting it again with Android's approval. Close the desktop "
-                        + "mirror window or tap the notification's Stop action to disconnect deliberately."
+                        "1. Run adb-cam mirror on your computer.\n\n"
+                        + "2. Enter its IP, port, and temporary PIN. The PIN isn't saved.\n\n"
+                        + "3. Tap Start and approve screen sharing.\n\n"
+                        + "4. Enable CAM_REC phone controls in Accessibility for taps, navigation, "
+                        + "and typing.\n\n"
+                        + "Stop here or from the notification. Keep the receiver running to reconnect. "
+                        + "Force-stop, reboot, or revoked screen access ends sharing."
                 )
                 .setPositiveButton("Got it", null)
                 .show();
     }
 
-    private EditText addField(LinearLayout parent, String hint, String value) {
-        EditText field = new EditText(this);
-        field.setSingleLine(true);
-        field.setHint(hint);
-        field.setText(value);
-        field.setTextColor(Color.rgb(242, 247, 248));
-        field.setHintTextColor(Color.rgb(132, 151, 160));
-        field.setPadding(dp(14), dp(10), dp(14), dp(10));
-        field.setBackgroundTintList(android.content.res.ColorStateList.valueOf(
-                Color.rgb(81, 211, 190)
-        ));
-        parent.addView(field, matchWrap());
-        return field;
-    }
-
-    private void addSectionTitle(LinearLayout parent, String text) {
-        TextView label = new TextView(this);
-        label.setText(text);
-        label.setTextColor(Color.rgb(81, 211, 190));
-        label.setTextSize(12);
-        label.setGravity(Gravity.CENTER_VERTICAL);
-        label.setPadding(0, dp(10), 0, dp(4));
-        parent.addView(label, matchWrap());
-    }
-
-    private void styleButton(Button button, int background, int foreground) {
-        GradientDrawable shape = new GradientDrawable();
-        shape.setColor(background);
-        shape.setCornerRadius(dp(10));
-        button.setBackground(shape);
-        button.setTextColor(foreground);
-        button.setAllCaps(false);
-        button.setTextSize(16);
-        button.setPadding(dp(14), dp(12), dp(14), dp(12));
-    }
-
     private void requestScreenCapture() {
         String host = hostInput.getText().toString().trim();
         String pin = pinInput.getText().toString().trim();
-        int port;
-        try {
-            port = Integer.parseInt(portInput.getText().toString().trim());
-        } catch (NumberFormatException error) {
-            status.setText("Enter a valid port number.");
+        String portText = portInput.getText().toString().trim();
+        hostInput.setError(null);
+        portInput.setError(null);
+        pinInput.setError(null);
+        if (!isValidIpv4Address(host)) {
+            hostInput.setError("Enter a valid IPv4 address");
+            setStatus("The computer address must be a valid IPv4 address.", false);
             return;
         }
-        if (host.isEmpty() || pin.length() != 6 || port < 1 || port > 65535) {
-            status.setText("Enter the computer IP, valid port, and six-digit PIN.");
+        if (!portText.matches("[0-9]{1,5}")) {
+            portInput.setError("Enter a port from 1 to 65535");
+            setStatus("The port must be a number from 1 to 65535.", false);
+            return;
+        }
+        int port;
+        try {
+            port = Integer.parseInt(portText);
+        } catch (NumberFormatException error) {
+            portInput.setError("Enter a port from 1 to 65535");
+            setStatus("The port must be a number from 1 to 65535.", false);
+            return;
+        }
+        if (port < 1 || port > 65535) {
+            portInput.setError("Port must be from 1 to 65535");
+            setStatus("The port must be a number from 1 to 65535.", false);
+            return;
+        }
+        if (!pin.matches("[0-9]{6}")) {
+            pinInput.setError("Enter the six-digit PIN");
+            setStatus("The pairing PIN must contain exactly six digits.", false);
             return;
         }
         getPreferences(MODE_PRIVATE).edit()
-            .putString("host", host)
-            .putString("port", Integer.toString(port))
-            .apply();
+                .putString("host", host)
+                .putString("port", portText)
+                .apply();
 
-        MediaProjectionManager manager =
-                (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
-        startActivityForResult(manager.createScreenCaptureIntent(), REQUEST_CAPTURE);
+        pendingHost = host;
+        pendingPort = port;
+        pendingPin = pin;
+        capturePending = true;
+        refreshSessionState();
+        setStatus("Approve screen sharing to connect.", true);
+        try {
+            MediaProjectionManager manager =
+                    (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
+            if (manager == null) {
+                throw new IllegalStateException("Screen sharing is not available on this phone.");
+            }
+            startActivityForResult(manager.createScreenCaptureIntent(), REQUEST_CAPTURE);
+        } catch (RuntimeException error) {
+            capturePending = false;
+            clearPendingConnection();
+            refreshSessionState();
+            setStatus("Could not request screen sharing: " + error.getMessage(), false);
+        }
+    }
+
+    private void stopMirroring() {
+        if (MirrorService.isSessionActive()) {
+            MirrorService.requestStop(this);
+            refreshSessionState();
+        } else {
+            setStatus("There is no active mirror session.", false);
+        }
     }
 
     @Override
@@ -271,29 +482,107 @@ public final class MainActivity extends Activity {
         if (requestCode != REQUEST_CAPTURE) {
             return;
         }
+        capturePending = false;
         if (resultCode != RESULT_OK || data == null) {
-            status.setText("Screen sharing was not approved.");
+            clearPendingConnection();
+            refreshSessionState();
+            setStatus("Screen sharing was not approved.", false);
             return;
         }
 
         Intent service = new Intent(this, MirrorService.class);
-        service.putExtra(MirrorService.EXTRA_HOST, hostInput.getText().toString().trim());
-        service.putExtra(MirrorService.EXTRA_PORT, Integer.parseInt(portInput.getText().toString().trim()));
-        service.putExtra(MirrorService.EXTRA_PIN, pinInput.getText().toString().trim());
-        service.putExtra(
-                MirrorService.EXTRA_KEEP_AWAKE,
-                getPreferences(MODE_PRIVATE).getBoolean("keep_awake", false)
-        );
+        service.putExtra(MirrorService.EXTRA_HOST, pendingHost);
+        service.putExtra(MirrorService.EXTRA_PORT, pendingPort);
+        service.putExtra(MirrorService.EXTRA_PIN, pendingPin);
+        service.putExtra(MirrorService.EXTRA_KEEP_AWAKE,
+                getPreferences(MODE_PRIVATE).getBoolean("keep_awake", false));
         service.putExtra(MirrorService.EXTRA_RESULT_CODE, resultCode);
         service.putExtra(MirrorService.EXTRA_RESULT_DATA, data);
-        startForegroundService(service);
-        status.setText("Starting mirror. Use the notification to stop sharing.");
+        clearPendingConnection();
+        try {
+            startForegroundService(service);
+            refreshSessionState();
+        } catch (RuntimeException error) {
+            setStatus("Could not start screen sharing: " + error.getMessage(), false);
+            refreshSessionState();
+        }
+    }
+
+    private boolean isValidIpv4Address(String address) {
+        String[] parts = address.split("\\.", -1);
+        if (parts.length != 4) {
+            return false;
+        }
+        for (String part : parts) {
+            if (!part.matches("[0-9]{1,3}")) {
+                return false;
+            }
+            try {
+                if (Integer.parseInt(part) > 255) {
+                    return false;
+                }
+            } catch (NumberFormatException error) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private void clearPendingConnection() {
+        pendingHost = null;
+        pendingPin = null;
+        pendingPort = 0;
+    }
+
+    private void setStatus(String message, boolean positive) {
+        if (status == null || statusIndicator == null) {
+            return;
+        }
+        status.setText(message);
+        int color = positive ? ACCENT : WARNING;
+        status.setTextColor(color);
+        statusIndicator.setTextColor(color);
+    }
+
+    private Button makeButton(String label, int background, int foreground) {
+        Button button = new Button(this);
+        button.setText(label);
+        button.setAllCaps(false);
+        button.setTextColor(foreground);
+        button.setTextSize(14);
+        button.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        button.setGravity(Gravity.CENTER);
+        button.setPadding(dp(13), dp(9), dp(13), dp(9));
+        button.setMinHeight(dp(48));
+        button.setBackground(rounded(background, dp(13),
+                background == Color.TRANSPARENT ? ACCENT : Color.rgb(45, 65, 77)));
+        return button;
+    }
+
+    private TextView text(String value, int size, int color, boolean bold) {
+        TextView view = new TextView(this);
+        view.setText(value);
+        view.setTextSize(size);
+        view.setTextColor(color);
+        if (bold) {
+            view.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        }
+        return view;
+    }
+
+    private GradientDrawable rounded(int fill, int radius, int stroke) {
+        GradientDrawable shape = new GradientDrawable();
+        shape.setColor(fill);
+        shape.setCornerRadius(radius);
+        if (stroke != Color.TRANSPARENT) {
+            shape.setStroke(dp(1), stroke);
+        }
+        return shape;
     }
 
     private LinearLayout.LayoutParams matchWrap() {
         return new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         );
     }
 

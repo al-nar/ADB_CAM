@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 import argparse
 import http.server
-import importlib.util
 import ipaddress
 import pathlib
 import secrets
@@ -18,14 +17,50 @@ APP_NAME = "CAM_REC phone mirror"
 APK_NAME = "direct-mirror.apk"
 
 
-def open_mirror_window(connection):
-    viewer_path = pathlib.Path(__file__).with_name("mirror-viewer.py")
-    spec = importlib.util.spec_from_file_location("cam_rec_mirror_viewer", viewer_path)
-    if spec is None or spec.loader is None:
-        raise RuntimeError("Could not load the mirror viewer.")
-    viewer_module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(viewer_module)
-    viewer_module.show_mirror(connection)
+def open_mirror_window(connection, reconnect_acceptor=None):
+    from mirror_viewer import show_mirror
+
+    show_mirror(connection, reconnect_acceptor)
+
+
+def pair_connection(connection, address, pin):
+    try:
+        connection.settimeout(8)
+        handshake = b""
+        while not handshake.endswith(b"\n") and len(handshake) <= 64:
+            data = connection.recv(1)
+            if not data:
+                break
+            handshake += data
+        expected = f"CAMREC/1 {pin}\n".encode("ascii")
+        if not secrets.compare_digest(handshake, expected):
+            response = b"ERR PIN\n" if handshake.startswith(b"CAMREC/1 ") else b"ERR PROTOCOL\n"
+            connection.sendall(response)
+            print(f"Rejected an unpaired connection from {address[0]}.")
+            return False
+        connection.sendall(b"OK\n")
+        connection.settimeout(None)
+        return True
+    except OSError as error:
+        print(f"Could not complete pairing with {address[0]}: {error}", file=sys.stderr)
+        return False
+
+
+def accept_reconnection(server, pin, should_stop):
+    while not should_stop():
+        try:
+            connection, address = server.accept()
+        except socket.timeout:
+            continue
+        except OSError:
+            if should_stop():
+                return None
+            raise
+        if pair_connection(connection, address, pin):
+            print(f"Phone reconnected from {address[0]}; reusing mirror window.", flush=True)
+            return connection
+        connection.close()
+    return None
 
 
 def local_ipv4_addresses():
@@ -123,6 +158,7 @@ def main():
 
     server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    server.settimeout(1)
     try:
         server.bind(("0.0.0.0", args.port))
         server.listen(1)
@@ -159,25 +195,20 @@ def main():
 
     try:
         while True:
-            connection, address = server.accept()
             try:
-                connection.settimeout(8)
-                handshake = b""
-                while not handshake.endswith(b"\n") and len(handshake) <= 64:
-                    data = connection.recv(1)
-                    if not data:
-                        break
-                    handshake += data
-                expected = f"CAMREC/1 {pin}\n".encode("ascii")
-                if not secrets.compare_digest(handshake, expected):
-                    print(f"Rejected an unpaired connection from {address[0]}.")
+                connection, address = server.accept()
+            except socket.timeout:
+                continue
+            try:
+                if not pair_connection(connection, address, pin):
                     connection.close()
                     continue
 
-                connection.sendall(b"OK\n")
-
                 print(f"Connected to phone at {address[0]}; opening mirror window.", flush=True)
-                open_mirror_window(connection)
+                reconnect_acceptor = lambda should_stop: accept_reconnection(
+                    server, pin, should_stop
+                )
+                open_mirror_window(connection, reconnect_acceptor)
                 print("Mirror disconnected; waiting for another connection.", flush=True)
             except (OSError, subprocess.SubprocessError) as error:
                 print(f"Mirror connection ended: {error}", file=sys.stderr)

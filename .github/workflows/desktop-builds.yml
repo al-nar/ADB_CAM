@@ -1,0 +1,103 @@
+name: Desktop builds
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux-phone-mirror:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-venv python3-gi python3-cairo gir1.2-gtk-3.0 \
+            gir1.2-gstreamer-1.0 gstreamer1.0-plugins-base \
+            gstreamer1.0-plugins-good gstreamer1.0-plugins-bad \
+            gstreamer1.0-libav adwaita-icon-theme
+          python3 -m venv --system-site-packages .venv-packaging
+          .venv-packaging/bin/python -m pip install pyinstaller
+      - name: Build Linux phone mirror
+        run: PATH="$PWD/.venv-packaging/bin:$PATH" packaging/build-linux-mirror.sh build/share
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-installable
+          path: build/packages/cam-rec-mirror_1.1.2_amd64.deb
+          if-no-files-found: error
+
+  windows-recorder:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install build tools
+        run: |
+          python -m pip install pyinstaller -r requirements-windows.txt
+          choco install innosetup -y --no-progress
+      - name: Build desktop applications
+        run: |
+          python -m PyInstaller --clean --noconfirm --onefile --windowed --icon packaging/cam-rec-mirror.ico --name CAM_REC record-toggle-win.py
+          python -m PyInstaller --noconfirm --onefile --icon packaging/cam-rec-mirror.ico --name record-toggle record-toggle-win.py
+          python -m PyInstaller --noconfirm --onefile --icon packaging/cam-rec-mirror.ico --name camrec record-toggle-win.py
+          python -m PyInstaller --noconfirm --onefile --windowed --icon packaging/cam-rec-mirror.ico --collect-all av --collect-all PIL --collect-all psutil --add-data "direct-mirror.apk;." --name CAM_REC-Mirror windows-phone-mirror.py
+          python -m PyInstaller --noconfirm --onefile --windowed --icon packaging/cam-rec-mirror.ico --name CAM_REC-Phone-Controls rec-controls.py
+      - name: Bundle Android platform tools and scrcpy
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path build | Out-Null
+          Invoke-WebRequest https://dl.google.com/android/repository/platform-tools-latest-windows.zip -OutFile build\platform-tools.zip
+          Expand-Archive -Path build\platform-tools.zip -DestinationPath build\platform-tools-extracted -Force
+          Copy-Item build\platform-tools-extracted\platform-tools build\platform-tools -Recurse -Force
+          $release = Invoke-RestMethod -Headers @{ 'User-Agent' = 'CAM_REC-build' } https://api.github.com/repos/Genymobile/scrcpy/releases/latest
+          $asset = $release.assets | Where-Object { $_.name -match '^scrcpy-win64-.*\.zip$' } | Select-Object -First 1
+          if (-not $asset) { throw 'Could not find a scrcpy Windows x64 release archive.' }
+          Invoke-WebRequest $asset.browser_download_url -OutFile build\scrcpy.zip
+          Expand-Archive -Path build\scrcpy.zip -DestinationPath build\scrcpy-extracted -Force
+          $scrcpyDir = Get-ChildItem build\scrcpy-extracted -Directory | Select-Object -First 1
+          New-Item -ItemType Directory -Force -Path build\scrcpy | Out-Null
+          Copy-Item "$($scrcpyDir.FullName)\*" build\scrcpy -Recurse -Force
+      - name: Create Windows installer
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path build | Out-Null
+          @"
+          CAM_REC Windows Desktop Suite
+
+          Requires FFmpeg on PATH, with gdigrab and libx264 support, for PC
+          screen capture and MP4 conversion. Double-click CAM_REC.exe to open
+          the desktop app. Run camrec mirror to start the phone receiver or
+          camrec controls to open the phone tools from PowerShell.
+          The phone mirror supports keyboard input, touch controls, scrolling,
+          cutout mode, screenshots, and recording. Phone tools include apps,
+          files, settings, ADB, and scrcpy.
+
+          Recorder commands:
+            .\record-toggle.exe start
+            .\record-toggle.exe pause
+            .\record-toggle.exe stop
+
+          Recordings are saved under Videos by default. This package includes
+          Android platform-tools and scrcpy. Enable USB debugging and authorize
+          this PC on the phone before using ADB controls.
+          "@ | Set-Content -Encoding utf8 build\CAM_REC-Windows-README.txt
+          & 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe' packaging\windows-installer.iss
+          Compress-Archive -Path dist\CAM_REC.exe,dist\record-toggle.exe,dist\camrec.exe,`
+            dist\CAM_REC-Mirror.exe,dist\CAM_REC-Phone-Controls.exe,`
+            build\platform-tools,build\scrcpy,`
+            build\CAM_REC-Windows-README.txt `
+            -DestinationPath build\CAM_REC-Windows-Portable-x64.zip -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-installable
+          path: build/CAM_REC-Windows-Setup-x64.exe
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-portable
+          path: build/CAM_REC-Windows-Portable-x64.zip
+          if-no-files-found: error

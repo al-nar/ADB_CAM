@@ -41,7 +41,7 @@ fi
 if (( ${#missing[@]} > 0 )); then
     printf 'Missing required dependencies: %s\n' "${missing[*]}" >&2
     printf 'Install FFmpeg, Python 3 with Tkinter, and xrandr (or xdpyinfo), then rerun this installer.\n' >&2
-    printf 'Common package names: Debian/Ubuntu: ffmpeg python3-tk python3-gi python3-cairo gir1.2-gtk-3.0 gir1.2-gstreamer-1.0 gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav x11-xserver-utils; Fedora: ffmpeg python3-tkinter python3-gobject gtk3 gstreamer1 gstreamer1-plugins-base gstreamer1-plugins-good gstreamer1-libav xrandr; Arch: ffmpeg tk python-gobject gtk3 gstreamer gst-plugins-base gst-plugins-good gst-libav xorg-xrandr.\n' >&2
+    printf 'Common package names: Debian/Ubuntu: ffmpeg python3-tk python3-gi python3-cairo gir1.2-gtk-3.0 gir1.2-gstreamer-1.0 gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav x11-xserver-utils; Fedora: ffmpeg python3-tkinter python3-gobject gtk3 gstreamer1 gstreamer1-plugins-base gstreamer1-plugins-good gstreamer1-plugins-bad gstreamer1-libav xrandr; Arch: ffmpeg tk python-gobject gtk3 gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav xorg-xrandr.\n' >&2
     exit 1
 fi
 
@@ -65,6 +65,7 @@ files=(
     circle-cam.py
     phone-mirror.py
     mirror-viewer.py
+    mirror_viewer.py
     cam-rec-mirror.svg
     adb-cam.sh
     uninstall.sh

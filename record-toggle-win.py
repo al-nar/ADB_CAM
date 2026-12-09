@@ -34,8 +34,11 @@ def send_request(endpoint, action):
 
 def start_worker():
     flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    command = [sys.executable, "_worker"] if getattr(sys, "frozen", False) else [
+        sys.executable, str(Path(__file__).resolve()), "_worker"
+    ]
     subprocess.Popen(
-        [sys.executable, str(Path(__file__).resolve()), "_worker"],
+        command,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -44,13 +47,12 @@ def start_worker():
     )
 
 
-def controller(action):
-    if not shutil.which("ffmpeg"):
-        print("FFmpeg was not found. Install FFmpeg and add it to PATH.", file=sys.stderr)
-        return 1
-
+def perform_action(action):
+    if action == "start" and not shutil.which("ffmpeg"):
+        return {"ok": False, "message": "FFmpeg is missing. Install it and add it to PATH."}
     endpoint = read_endpoint()
     if action == "start" and endpoint is None:
+        APP_DIR.mkdir(parents=True, exist_ok=True)
         start_worker()
         for _ in range(60):
             time.sleep(0.1)
@@ -58,39 +60,258 @@ def controller(action):
             if endpoint is not None:
                 break
         if endpoint is None:
-            print("Could not start the recorder background process.", file=sys.stderr)
-            return 1
+            return {"ok": False, "message": "Could not start the recorder."}
     if endpoint is None:
-        print("No recorder is running. Start with: record-toggle start", file=sys.stderr)
-        return 1
+        if action == "status":
+            return {"ok": True, "message": "idle"}
+        return {"ok": False, "message": "Recorder is not running. Start a recording first."}
 
     try:
-        result = send_request(endpoint, action)
+        return send_request(endpoint, action)
     except (OSError, ValueError, KeyError):
         if action == "start":
-            STATE_FILE.unlink(missing_ok=True)
-            start_worker()
+            try:
+                STATE_FILE.unlink(missing_ok=True)
+                start_worker()
+            except OSError as error:
+                return {"ok": False, "message": f"Could not restart recorder: {error}"}
             for _ in range(60):
                 time.sleep(0.1)
                 endpoint = read_endpoint()
                 if endpoint is not None:
                     try:
-                        result = send_request(endpoint, action)
-                        break
+                        return send_request(endpoint, action)
                     except (OSError, ValueError, KeyError):
                         continue
-            else:
-                print("Could not connect to the recorder background process.", file=sys.stderr)
-                return 1
-        else:
-            print("The recorder background process is not responding.", file=sys.stderr)
-            return 1
+            return {"ok": False, "message": "Could not connect to the recorder."}
+        return {"ok": False, "message": "Recorder is not responding."}
+
+
+def controller(action):
+    result = perform_action(action)
 
     message = result.get("message", "")
     print(message)
     if result.get("path"):
         print(result["path"])
     return 0 if result.get("ok") else 1
+
+
+def launch_feature(feature):
+    executable_name = {
+        "mirror": "CAM_REC-Mirror.exe",
+        "controls": "CAM_REC-Phone-Controls.exe",
+    }.get(feature)
+    script_name = {
+        "mirror": "windows-phone-mirror.py",
+        "controls": "rec-controls.py",
+    }.get(feature)
+    if not executable_name:
+        return {"ok": False, "message": f"Unknown CAM_REC feature: {feature}"}
+    if getattr(sys, "frozen", False):
+        executable = Path(sys.executable).resolve().with_name(executable_name)
+        command = [str(executable)]
+    else:
+        executable = Path(__file__).resolve().with_name(script_name)
+        command = [sys.executable, str(executable)]
+    try:
+        subprocess.Popen(
+            command,
+            cwd=str(executable.parent),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            close_fds=True,
+            creationflags=(
+                getattr(subprocess, "DETACHED_PROCESS", 0)
+                | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            ),
+        )
+    except OSError as error:
+        return {"ok": False, "message": f"Could not open {feature}: {error}"}
+    return {"ok": True, "message": f"Opening CAM_REC {feature}."}
+
+
+def gui():
+    import threading
+    import tkinter as tk
+    from tkinter import messagebox, ttk
+
+    root = tk.Tk()
+    root.title("CAM_REC · Screen Recorder")
+    root.geometry("540x560")
+    root.minsize(480, 450)
+    root.configure(background="#0b1118")
+
+    style = ttk.Style(root)
+    style.theme_use("clam")
+    style.configure(".", font=("Segoe UI", 10))
+    style.configure("TFrame", background="#0b1118")
+    style.configure("Card.TFrame", background="#121d27")
+    style.configure("TLabel", background="#0b1118", foreground="#e8f0f3")
+    style.configure("Muted.TLabel", background="#0b1118", foreground="#9eb2bd")
+    style.configure("Card.TLabel", background="#121d27", foreground="#e8f0f3")
+    style.configure("Eyebrow.TLabel", background="#0b1118", foreground="#5be0c3",
+                    font=("Segoe UI", 9, "bold"))
+    style.configure("Title.TLabel", background="#0b1118", foreground="#f2f7f8",
+                    font=("Segoe UI Semibold", 23))
+    style.configure("State.TLabel", background="#121d27", foreground="#5be0c3",
+                    font=("Segoe UI Semibold", 13))
+    style.configure("Primary.TButton", background="#5be0c3", foreground="#071d20",
+                    borderwidth=0, padding=(18, 12), font=("Segoe UI Semibold", 11))
+    style.map("Primary.TButton", background=[("active", "#76e8d1"), ("disabled", "#30434a")])
+    style.configure("Secondary.TButton", background="#1d2c38", foreground="#e8f0f3",
+                    borderwidth=0, padding=(14, 11))
+    style.map("Secondary.TButton", background=[("active", "#294354"), ("disabled", "#16232c")])
+
+    outer = ttk.Frame(root, padding=(28, 24))
+    outer.pack(fill="both", expand=True)
+    ttk.Label(outer, text="CAM_REC   /   WINDOWS", style="Eyebrow.TLabel").pack(anchor="w")
+    ttk.Label(outer, text="Screen Recorder", style="Title.TLabel").pack(anchor="w", pady=(5, 5))
+    ttk.Label(outer, text="Capture your desktop. Pause anytime; save when you stop.",
+              style="Muted.TLabel", wraplength=460).pack(anchor="w")
+    feature_row = ttk.Frame(outer)
+    feature_row.pack(fill="x", pady=(16, 0))
+
+    def open_feature(feature):
+        result = launch_feature(feature)
+        if not result.get("ok"):
+            messagebox.showerror("CAM_REC", result.get("message", "Could not open app."), parent=root)
+
+    ttk.Button(
+        feature_row, text="Mirror phone", style="Secondary.TButton",
+        command=lambda: open_feature("mirror"),
+    ).pack(side="left", fill="x", expand=True, padx=(0, 5))
+    ttk.Button(
+        feature_row, text="Phone tools", style="Secondary.TButton",
+        command=lambda: open_feature("controls"),
+    ).pack(side="left", fill="x", expand=True, padx=(5, 0))
+
+    card = ttk.Frame(outer, style="Card.TFrame", padding=20)
+    card.pack(fill="x", pady=(24, 0))
+    state_text = tk.StringVar(value="READY")
+    ttk.Label(card, textvariable=state_text, style="State.TLabel").pack(anchor="w")
+    detail_text = tk.StringVar(value="Recordings are saved in your Videos folder.")
+    ttk.Label(card, textvariable=detail_text, style="Card.TLabel",
+              wraplength=430).pack(anchor="w", pady=(7, 18))
+
+    busy = {"value": False}
+    close_after_stop = {"value": False}
+    action_buttons = {}
+
+    def update_buttons(state):
+        state = state.lower()
+        action_buttons["start"].configure(state="disabled" if busy["value"] or state in {"recording", "paused"} else "normal")
+        action_buttons["pause"].configure(state="normal" if not busy["value"] and state in {"recording", "paused"} else "disabled")
+        action_buttons["stop"].configure(state="normal" if not busy["value"] and state in {"recording", "paused"} else "disabled")
+        action_buttons["pause"].configure(text="Resume" if state == "paused" else "Pause")
+
+    def result_message(action, result):
+        busy["value"] = False
+        state = action if result.get("ok") and action in {"start", "pause"} else result.get("state", "idle")
+        if action == "pause" and result.get("ok"):
+            state = "paused" if state_text.get() == "RECORDING" else "recording"
+        elif action == "start" and result.get("ok"):
+            state = "recording"
+        elif action == "stop" and result.get("ok"):
+            state = "idle"
+        state_text.set(state.upper())
+        detail = result.get("message", "")
+        if result.get("path"):
+            detail = f"Saved to {result['path']}"
+        detail_text.set(detail or "Ready to record.")
+        if not result.get("ok") and action != "status":
+            messagebox.showerror("CAM_REC", detail or "The recorder could not complete that action.", parent=root)
+        update_buttons(state)
+        if action == "stop" and result.get("ok") and result.get("path"):
+            open_videos.configure(state="normal")
+        elif action == "start":
+            open_videos.configure(state="normal")
+        if close_after_stop["value"]:
+            if result.get("ok"):
+                root.destroy()
+            else:
+                close_after_stop["value"] = False
+
+    def run_action(action):
+        if busy["value"]:
+            return
+        busy["value"] = True
+        update_buttons(state_text.get())
+
+        def work():
+            try:
+                result = perform_action(action)
+            except Exception as error:
+                result = {"ok": False, "message": str(error)}
+            root.after(0, result_message, action, result)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    actions = ttk.Frame(card, style="Card.TFrame")
+    actions.pack(fill="x")
+    action_buttons["start"] = ttk.Button(actions, text="Start recording",
+                                         style="Primary.TButton",
+                                         command=lambda: run_action("start"))
+    action_buttons["start"].pack(fill="x")
+    row = ttk.Frame(actions, style="Card.TFrame")
+    row.pack(fill="x", pady=(9, 0))
+    action_buttons["pause"] = ttk.Button(row, text="Pause", style="Secondary.TButton",
+                                         command=lambda: run_action("pause"))
+    action_buttons["pause"].pack(side="left", fill="x", expand=True, padx=(0, 5))
+    action_buttons["stop"] = ttk.Button(row, text="Stop & save", style="Secondary.TButton",
+                                        command=lambda: run_action("stop"))
+    action_buttons["stop"].pack(side="left", fill="x", expand=True, padx=(5, 0))
+
+    footer = ttk.Frame(outer)
+    footer.pack(fill="x", pady=(16, 0))
+    open_videos = ttk.Button(footer, text="Open Videos folder", style="Secondary.TButton",
+                             command=lambda: os.startfile(
+                                 Path(os.environ.get("REC_OUT_DIR", str(Path.home() / "Videos"))).expanduser()
+                             ))
+    open_videos.pack(side="left")
+    ttk.Label(footer, text="FFmpeg required · PC video only",
+              style="Muted.TLabel").pack(side="right", pady=(9, 0))
+
+    def close_app():
+        if state_text.get() in {"RECORDING", "PAUSED"}:
+            keep_recording = messagebox.askyesno(
+                "Recording in progress",
+                "Keep recording in the background after closing this window?",
+                parent=root,
+            )
+            if not keep_recording:
+                close_after_stop["value"] = True
+                run_action("stop")
+                return
+        root.destroy()
+
+    root.protocol("WM_DELETE_WINDOW", close_app)
+
+    def poll_status():
+        if busy["value"]:
+            root.after(1500, poll_status)
+            return
+
+        def work():
+            result = perform_action("status")
+            state = result.get("message", "unavailable").lower()
+            root.after(0, apply_status, state, result)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def apply_status(state, result):
+        if state in {"recording", "paused", "idle"}:
+            if not busy["value"]:
+                state_text.set("READY" if state == "idle" else state.upper())
+                update_buttons(state)
+        elif not result.get("ok"):
+            state_text.set("CHECK RECORDER")
+            detail_text.set(result.get("message", "Recorder status unavailable."))
+        root.after(1500, poll_status)
+
+    root.after(150, poll_status)
+    root.mainloop()
 
 
 def ffmpeg_error(log_path):
@@ -267,8 +488,20 @@ def main():
     if len(sys.argv) == 2 and sys.argv[1] == "_worker":
         worker()
         return 0
-    if len(sys.argv) != 2 or sys.argv[1] not in {"start", "pause", "stop", "status"}:
-        print("Usage: record-toggle {start|pause|stop|status}", file=sys.stderr)
+    if len(sys.argv) == 1:
+        gui()
+        return 0
+    if len(sys.argv) == 2 and sys.argv[1] in {"mirror", "controls"}:
+        result = launch_feature(sys.argv[1])
+        print(result.get("message", ""))
+        return 0 if result.get("ok") else 1
+    if len(sys.argv) != 2 or sys.argv[1] not in {
+        "start", "pause", "stop", "status"
+    }:
+        print(
+            "Usage: camrec [mirror|controls|start|pause|stop|status]",
+            file=sys.stderr,
+        )
         return 2
     return controller(sys.argv[1])
 

@@ -10,9 +10,11 @@ import android.util.Base64;
 import android.graphics.Path;
 import android.util.DisplayMetrics;
 import android.view.WindowManager;
+import android.view.accessibility.AccessibilityWindowInfo;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityEvent;
 
+import java.util.List;
 import java.util.Locale;
 
 public final class PhoneControlService extends AccessibilityService {
@@ -76,7 +78,11 @@ public final class PhoneControlService extends AccessibilityService {
                         parts[1], parts[2], parts[3], parts[4], parts[5]
                 );
             case "SCROLL":
-                return parts.length == 2 && dispatchScroll(parts[1]);
+                if (parts.length == 4) {
+                    return dispatchScroll(parts[1], parts[2], parts[3]);
+                }
+                return parts.length == 2
+                        && dispatchScroll("5000", "5000", parts[1]);
             case "CLIPBOARD":
                 return parts.length == 2 && setClipboard(parts[1]);
             case "TEXT":
@@ -184,13 +190,59 @@ public final class PhoneControlService extends AccessibilityService {
     }
 
     private AccessibilityNodeInfo focusedEditable() {
-        AccessibilityNodeInfo root = getRootInActiveWindow();
+        AccessibilityNodeInfo editable = findFocusedEditable(getRootInActiveWindow());
+        if (editable != null) {
+            return editable;
+        }
+        List<AccessibilityWindowInfo> windows = getWindows();
+        for (AccessibilityWindowInfo window : windows) {
+            if (!window.isFocused()) {
+                continue;
+            }
+            editable = findFocusedEditable(window.getRoot());
+            if (editable != null) {
+                return editable;
+            }
+        }
+        return null;
+    }
+
+    private AccessibilityNodeInfo findFocusedEditable(AccessibilityNodeInfo root) {
         if (root == null) {
             return null;
         }
         AccessibilityNodeInfo focused =
                 root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
-        return focused != null && focused.isEditable() ? focused : null;
+        if (isTextEntry(focused)) {
+            return focused;
+        }
+        return findFocusedEditable(root, 0, new int[]{0});
+    }
+
+    private AccessibilityNodeInfo findFocusedEditable(
+            AccessibilityNodeInfo node, int depth, int[] visited
+    ) {
+        if (node == null || depth > 20 || visited[0]++ > 500) {
+            return null;
+        }
+        if (node.isFocused() && isTextEntry(node)) {
+            return node;
+        }
+        for (int index = 0; index < node.getChildCount(); index++) {
+            AccessibilityNodeInfo editable =
+                    findFocusedEditable(node.getChild(index), depth + 1, visited);
+            if (editable != null) {
+                return editable;
+            }
+        }
+        return null;
+    }
+
+    private boolean isTextEntry(AccessibilityNodeInfo node) {
+        return node != null && (node.isEditable()
+                || node.getActionList().stream().anyMatch(
+                        action -> action.getId() == AccessibilityNodeInfo.ACTION_SET_TEXT
+                ));
     }
 
     private boolean setClipboard(String encoded) {
@@ -235,18 +287,26 @@ public final class PhoneControlService extends AccessibilityService {
         }
     }
 
-    private boolean dispatchScroll(String direction) {
+    private boolean dispatchScroll(String xText, String yText, String direction) {
         if (!"UP".equalsIgnoreCase(direction) && !"DOWN".equalsIgnoreCase(direction)) {
+            return false;
+        }
+        float[] point;
+        try {
+            point = normalizedPoint(xText, yText);
+        } catch (IllegalArgumentException error) {
             return false;
         }
         DisplayMetrics metrics = new DisplayMetrics();
         ((WindowManager) getSystemService(WINDOW_SERVICE))
                 .getDefaultDisplay().getRealMetrics(metrics);
-        float centerX = metrics.widthPixels / 2f;
-        float fromY = "UP".equalsIgnoreCase(direction)
-                ? metrics.heightPixels * 0.75f : metrics.heightPixels * 0.25f;
-        float toY = "UP".equalsIgnoreCase(direction)
-                ? metrics.heightPixels * 0.25f : metrics.heightPixels * 0.75f;
+        float centerX = Math.max(metrics.widthPixels * 0.05f,
+                Math.min(metrics.widthPixels * 0.95f, point[0]));
+        float centerY = Math.max(metrics.heightPixels * 0.25f,
+                Math.min(metrics.heightPixels * 0.75f, point[1]));
+        float halfDistance = metrics.heightPixels * 0.18f;
+        float fromY = centerY + ("UP".equalsIgnoreCase(direction) ? halfDistance : -halfDistance);
+        float toY = centerY + ("UP".equalsIgnoreCase(direction) ? -halfDistance : halfDistance);
         Path path = new Path();
         path.moveTo(centerX, fromY);
         path.lineTo(centerX, toY);

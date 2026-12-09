@@ -1,14 +1,14 @@
 # CAM_REC
 
-A local Linux screen recorder with pause/resume, a save dialog, and optional
-phone-camera input.
+A cross-platform desktop suite for recording your screen and mirroring or
+controlling an Android phone.
 
 ## Supported Systems
 
 Linux recording supports desktops running an X11 session. It works with XFCE
 and can record the full screen on other X11 desktop environments. Wayland and
-macOS are not currently supported. Native Windows has a separate video-only
-backend with a reduced feature set.
+macOS are not currently supported. Windows includes PC recording, the direct
+phone mirror, keyboard/touch controls, cutout mode, and ADB/scrcpy phone tools.
 
 ## Install
 
@@ -19,11 +19,16 @@ the cloned directory, and run the installer:
 sudo apt update
 sudo apt install git ffmpeg python3 python3-tk python3-gi python3-cairo \
   gir1.2-gtk-3.0 gir1.2-gstreamer-1.0 gstreamer1.0-plugins-base \
-  gstreamer1.0-plugins-good gstreamer1.0-libav x11-xserver-utils
+  gstreamer1.0-plugins-good gstreamer1.0-plugins-bad \
+  gstreamer1.0-libav x11-xserver-utils
 git clone https://github.com/al-nar/ADB_CAM.git
 cd ADB_CAM
 bash install.sh
 ```
+
+On Linux, this source installer is run from the cloned project. The standalone
+Linux mirror archive also includes an `install.sh`: extract the archive, open a
+terminal in the extracted folder, and run `bash install.sh`.
 
 For optional Android phone-camera streaming, install `adb` and `scrcpy` too
 (`sudo apt install adb scrcpy` on Debian/Ubuntu).
@@ -32,8 +37,8 @@ For optional Android phone-camera streaming, install `adb` and `scrcpy` too
 
 This optional path does not use ADB. The Android companion APK is included in
 the checkout; run `bash install.sh` to install the receiver and APK. Rebuild
-the APK with `android/build-apk.sh` only when changing Android app source. Turn
-Run `adb-cam mirror`; it prints the computer IP address, receiver port, a
+the APK with `android/build-apk.sh` only when changing Android app source. Run
+`adb-cam mirror`; it prints the computer IP address, receiver port, a
 one-time six-digit PIN, and an APK download URL. Install **CAM_REC Direct
 Mirror**, enter the printed IP, port, and PIN, then approve Android's screen
 capture prompt. On the same Wi-Fi, use the local IP. For different networks,
@@ -42,6 +47,72 @@ the computer's printed `100.x` Tailscale IP. Traffic is encrypted by Tailscale,
 which can relay through its DERP network if a direct path is unavailable. The
 computer stays online; no phone hotspot is required. Keep `adb-cam mirror`
 running during the session.
+
+The Android app validates the IPv4 address, port, and six-digit PIN before
+connecting. It locks those fields while a session is active, reports receiver,
+port, and PIN errors, and updates its status when the desktop stops sharing.
+After a failed connection or stop, correct the details and start again.
+
+#### Network and firewall setup
+
+The phone must be able to reach the computer running the mirror receiver.
+On the same LAN, use the computer's LAN address, not a VirtualBox NAT address
+such as `10.0.2.15`. For a VM, configure a bridged or host-only adapter that
+the phone can reach, then use that adapter's IPv4 address. The mirror uses
+inbound TCP port `28743`. TCP port `28744` is optional and serves the companion
+APK for download.
+
+On Kali or another Debian-based Linux receiver, inspect the addresses and
+routes with:
+
+```bash
+ip -4 addr
+ip route
+```
+
+If UFW is active, allow the phone's LAN subnet to reach the receiver. Replace
+`192.168.12.0/23` with your actual LAN subnet:
+
+```bash
+sudo ufw status verbose
+sudo ufw allow from 192.168.12.0/23 to any port 28743 proto tcp
+# Optional: permit downloading the APK from the receiver
+sudo ufw allow from 192.168.12.0/23 to any port 28744 proto tcp
+```
+
+Do not enable UFW remotely unless its rules allow your current SSH connection.
+With the receiver running, confirm that it is listening and test reachability
+from Kali with:
+
+```bash
+ss -lntp | grep ':28743'
+nc -vz PHONE_REACHABLE_COMPUTER_IP 28743
+```
+
+On Windows, run PowerShell as Administrator. Find the LAN interface name with
+`Get-NetConnectionProfile`, then allow the mirror port only from the local
+subnet on that interface. For a VM whose reachable adapter is named `Ethernet
+3`, use:
+
+```powershell
+Get-NetConnectionProfile | Format-Table InterfaceAlias,NetworkCategory,IPv4Connectivity
+New-NetFirewallRule -DisplayName "CAM_REC Phone Mirror TCP 28743" `
+  -Direction Inbound -Action Allow -Protocol TCP -LocalPort 28743 `
+  -RemoteAddress LocalSubnet -InterfaceAlias "Ethernet 3" -Profile Any
+```
+
+To allow the optional APK download endpoint too:
+
+```powershell
+New-NetFirewallRule -DisplayName "CAM_REC Phone Mirror APK TCP 28744" `
+  -Direction Inbound -Action Allow -Protocol TCP -LocalPort 28744 `
+  -RemoteAddress LocalSubnet -InterfaceAlias "Ethernet 3" -Profile Any
+```
+
+Change `Ethernet 3` to the reachable adapter name shown on your computer. Test
+the Windows listener from Kali with `nc -vz WINDOWS_LAN_IP 28743`. If that
+fails, check that the receiver is running, both devices use a reachable
+network, and the firewall rule is enabled on the correct interface.
 
 On Linux, if Tailscale is installed but not running, start and sign it in with:
 
@@ -62,7 +133,55 @@ commands in its terminal, but does not provide Android Studio's device manager.
 
 The mirror itself does not use ADB. Keep `adb-cam mirror` running during the
 session; press Ctrl+C to stop the receiver.
-press Ctrl+C to stop the receiver.
+
+### Starting and stopping CAM_REC services
+
+The mirror receiver is a desktop process, not a system daemon. On Linux, start
+it from a terminal with `adb-cam mirror`. Keep that terminal open: it prints the
+computer address and temporary pairing PIN and accepts reconnects. Stop it with
+Ctrl+C in that terminal. Closing the receiver also prevents the phone from
+reconnecting.
+
+The Android screen-sharing foreground service starts when you tap **Start
+mirroring** and approve Android's screen-capture prompt. It keeps sharing if
+the setup screen is closed or swiped from Recents. Stop it with **Stop
+mirroring** in CAM_REC or **Stop** in Android's persistent screen-sharing
+notification. Stopping the desktop receiver ends the current connection; use
+the Android Stop control as well when you want to end the phone service
+immediately.
+
+Phone navigation and keyboard control use a separate Android Accessibility
+service. Enable or disable **CAM_REC phone controls** in Android **Settings >
+Accessibility** (the app's **Enable/Manage phone controls** button opens those
+settings). This service is independent of screen sharing; disabling it does
+not stop the video session.
+
+For cross-network mirroring, the optional Tailscale daemon on Linux can be
+managed with:
+
+```bash
+sudo systemctl status tailscaled
+sudo systemctl start tailscaled
+sudo systemctl stop tailscaled
+```
+
+`sudo systemctl enable --now tailscaled` also enables it at boot; use
+`sudo systemctl disable --now tailscaled` to disable autostart and stop it.
+Tailscale must also be running and signed in on the Android phone for a
+tailnet connection.
+
+The Android Debug Bridge server is separate and is not required for direct
+screen mirroring. When needed, manage it with `adb start-server`,
+`adb devices -l`, and `adb kill-server`. Do not stop it if Android Studio or
+another ADB client is using it.
+
+The desktop screen recorder runs its capture worker only while recording.
+Control it with `record-toggle start`, `record-toggle pause`, and
+`record-toggle stop`; the stop command saves the recording and exits the
+worker. On Windows, use the same commands with `record-toggle.exe`. To install
+the Android companion APK from a computer with an authorized USB/ADB
+connection, run `adb install -r direct-mirror.apk`; open **CAM_REC Direct
+Mirror** from the phone's app launcher afterward.
 
 The companion supports Android 10 (API 29) and newer. It mirrors screen video
 in a movable, resizable desktop window that fits the full phone display. Click
@@ -78,10 +197,19 @@ available. The **DIRECT MIRROR** badge identifies this connection method;
 browsing, and file transfer. Launching scrcpy from that panel uses scrcpy’s own
 viewer and controls. Zoom with the toolbar buttons or Ctrl+plus/minus; Fit
 restores the full screen. Backspace/Escape sends Back, Home sends Home, F11
-toggles fullscreen, and the mouse wheel scrolls the phone. The viewer reports
-frame rate, resolution, orientation, battery, and whether phone controls are
-ready. It confirms control delivery and explains when controls are disabled or
-no phone text field is focused.
+toggles fullscreen, and the mouse wheel scrolls the phone at the pointer
+position. A slim scrollbar on the right edge of the phone image also scrolls:
+drag its thumb or click the track to move a page. It works in the normal
+viewer, fullscreen, and cutout modes. The viewer reports frame rate,
+resolution, orientation, battery, and whether phone controls are ready. It
+confirms control delivery and explains when controls are disabled or no phone
+text field is focused.
+For presenting, choose **Tools > Phone cutout overlay** or press F10. The
+borderless, rounded phone display floats above other windows. Click to tap;
+hold briefly, then drag to move the overlay. A quick left-drag or a right-drag
+swipes the phone. Use the mouse wheel or slim scrollbar to scroll at the
+pointer. Press F10 to restore the normal viewer. This keeps only the phone
+image visible instead of the desktop viewer frame.
 
 The Android app's **First-time setup** guide explains pairing, privacy, and
 recovery. Enable **Phone controls** in Android Accessibility settings for taps,
@@ -100,8 +228,9 @@ battery use to Unrestricted if your phone provides those settings. The optional
 more power. The phone app remembers the last computer address and port, but
 does not save the temporary pairing PIN. If network connectivity drops, the
 app retries the same receiver and pairing PIN; keep the receiver running to
-resume with the same window and setup. Close the desktop mirror window or tap
-**Stop** in Android's persistent notification to disconnect deliberately.
+resume in the same viewer window and overlay position, without bringing up a
+new window. Close the desktop mirror window or tap **Stop** in Android's
+persistent notification to disconnect deliberately.
 Android force-stop, reboot, explicit
 screen-share revocation, or vendor battery management can end the session;
 Android then requires a new user-approved screen-share session.
@@ -134,14 +263,53 @@ need the source checkout.
 
 On native Windows, install Python 3 and FFmpeg with `gdigrab` and `libx264`
 support, then run `powershell -ExecutionPolicy Bypass -File .\install-windows.ps1`.
-Open a new terminal and run `record-toggle start`, `record-toggle pause`, or
-`record-toggle stop`. Windows mode records screen video only; it does not
-include audio, phone-camera input, or Linux desktop hotkeys.
+The source install adds the command-line controls; run `py
+record-toggle-win.py` to open the recorder GUI or use `record-toggle start`,
+`record-toggle pause`, and `record-toggle stop` in a terminal. This source
+install provides PC screen recording only. For the complete Windows desktop
+suite, including phone mirroring and ADB tools, use the installer below.
 
-To uninstall on Windows, open **Settings > System > About > Advanced system
-settings > Environment Variables**, remove `%LOCALAPPDATA%\CAM_REC` from your
-user `Path`, then remove that folder. This does not delete recordings or
-Python/FFmpeg.
+### Sharing desktop builds without the source checkout
+
+The **Desktop builds** GitHub Actions workflow creates installable desktop
+packages. In the repository's **Actions** tab, run **Desktop builds** and
+download the `linux-installable` Debian package and `windows-installable`
+setup executable from the completed workflow. Actions artifacts are available
+to repository collaborators; download the installers yourself and share only
+the installers with testers using a private file-sharing method. Do not grant
+testers source-repository access to deliver an app. Keep the repository
+private if its source must remain private.
+
+On Debian/Ubuntu, install the `.deb`:
+
+```bash
+sudo apt install ./cam-rec-mirror_1.1.2_amd64.deb
+```
+
+Then open **CAM_REC Phone Mirror** from the applications menu. The installer
+includes the Linux x86_64 mirror app and Android companion APK; it does not
+install ADB, Tailscale, or the phone app onto a connected device.
+
+On Windows, run `CAM_REC-Windows-Setup-x64.exe` and use the Start menu
+shortcuts for **CAM_REC Screen Recorder**, **CAM_REC Phone Mirror**, and
+**CAM_REC Phone Controls**. Install FFmpeg separately with `gdigrab` and
+`libx264` support and add it to `PATH` for PC recording and phone MP4 recording.
+Open a new PowerShell window and run `camrec mirror` to start the receiver, or
+`camrec controls` to open the ADB tools. The installer includes ADB and
+scrcpy; authorize the phone before using ADB-based actions. The **CAM_REC Phone
+Mirror** window displays all detected IPv4 addresses, the mirror port
+(`28743`), and the current pairing PIN. On computers with multiple adapters,
+choose an APK download URL whose IP is reachable from the phone, and enter that
+same reachable address; for VirtualBox, do not use the NAT-only address.
+
+The desktop installers package executables rather than readable `.py` files,
+but compiled Python can still be inspected or decompiled. This is not a
+guarantee of source confidentiality; use a private repository and share only
+with trusted testers.
+
+To uninstall on Windows, open **Settings > Apps > Installed apps**, select
+**CAM_REC Screen Recorder**, and choose **Uninstall**. This does not delete
+recordings or FFmpeg.
 
 For WSL, install a Linux distribution with WSLg, then inside that distribution
 install the Linux dependencies and this repository:
@@ -150,7 +318,7 @@ install the Linux dependencies and this repository:
 sudo apt update
 sudo apt install git ffmpeg python3 python3-tk python3-gi python3-cairo \
   gir1.2-gtk-3.0 gir1.2-gstreamer-1.0 gstreamer1.0-plugins-base \
-  gstreamer1.0-plugins-good x11-xserver-utils
+  gstreamer1.0-plugins-good gstreamer1.0-plugins-bad x11-xserver-utils
 git clone https://github.com/al-nar/ADB_CAM.git
 cd ADB_CAM
 bash install.sh
