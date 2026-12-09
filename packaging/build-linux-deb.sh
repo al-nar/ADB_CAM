@@ -5,7 +5,7 @@ ROOT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 APP_DIR="$ROOT_DIR/build/share/CAM_REC-Mirror"
 PACKAGE_ROOT="$ROOT_DIR/build/deb-root"
 PACKAGE_DIR="$ROOT_DIR/build/packages"
-VERSION=${CAM_REC_DESKTOP_VERSION:-1.1.6}
+VERSION=${CAM_REC_DESKTOP_VERSION:-1.1.7}
 
 if [[ ! -x "$APP_DIR/CAM_REC-Mirror" ]]; then
     printf 'Build the Linux mirror bundle before creating its installer.\n' >&2
@@ -27,6 +27,7 @@ install -m 644 "$ROOT_DIR/cam-rec-mirror.svg" \
 recorder_files=(
     adb-cam.sh
     circle-cam.py
+    phone-camera-bridge.py
     mirror-viewer.py
     mirror_viewer.py
     phone-mirror.py
@@ -109,6 +110,11 @@ If the XFCE shortcut could not be configured during installation, run:
 Launch CAM_REC Phone Mirror from the applications menu. It prints the
 computer address, port, and temporary pairing PIN. Enter these in the Android
 companion app and approve Android screen sharing.
+
+For phone-camera streaming without ADB, grant Camera permission and enable
+desktop camera requests in the Android app before connecting in standby.
+Allow inbound TCP port 28746. Android shows its camera indicator and a
+persistent stop notification while the camera is streaming.
 
 The recorder writes videos under ~/Videos by default.
 EOF

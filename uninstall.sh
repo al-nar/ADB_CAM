@@ -65,6 +65,7 @@ for file in \
     rec-ui.py \
     rec-dialog.py \
     circle-cam.py \
+    phone-camera-bridge.py \
     phone-mirror.py \
     mirror-viewer.py \
     direct-mirror.apk \

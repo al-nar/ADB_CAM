@@ -122,6 +122,10 @@ PHONE_CAM_SIZE="${PHONE_CAM_SIZE:-1280x720}"
 PHONE_ADB="${PHONE_ADB:-}"                   # optional, e.g. 192.168.40.235:36745
 SCRCPY_PID_FILE="$RUN_DIR/scrcpy.pid"
 SCRCPY_LOG="$RUN_DIR/scrcpy.log"
+PHONE_CAMERA_BRIDGE="$SCRIPT_DIR/phone-camera-bridge.py"
+CAMREC_CONTROL_SOCKET="${XDG_RUNTIME_DIR:-/tmp/camrec-$(id -u)}/camrec-camera.sock"
+CAMREC_PID_FILE="$RUN_DIR/camrec-camera.pid"
+CAMREC_LOG="$RUN_DIR/camrec-camera.log"
 
 # --- Camera takeover: free the camera if other apps are using it ------------
 CAM_TAKEOVER="${CAM_TAKEOVER:-1}"    # 1 = close other apps that hold the camera; 0 = leave them alone
@@ -496,6 +500,13 @@ restore_autorotate() {
 
 stop_phone_cam() {
     local pid i
+    pid=$(cat "$CAMREC_PID_FILE" 2>/dev/null)
+    if [[ $pid =~ ^[0-9]+$ ]] && [ "$(cat "/proc/$pid/comm" 2>/dev/null)" = "python3" ]; then
+        kill "$pid" 2>/dev/null
+        for i in $(seq 1 25); do [ -d "/proc/$pid" ] || break; sleep 0.2; done
+        [ -d "/proc/$pid" ] && kill -9 "$pid" 2>/dev/null
+    fi
+    rm -f "$CAMREC_PID_FILE"
     pid=$(cat "$SCRCPY_PID_FILE" 2>/dev/null)
     if [[ $pid =~ ^[0-9]+$ ]] && [ "$(cat "/proc/$pid/comm" 2>/dev/null)" = "scrcpy" ]; then
         kill "$pid" 2>/dev/null
@@ -552,13 +563,30 @@ PY
 
 # --- Device discovery: list adb devices, show hardware, pick a camera -------
 declare -A DEV_LABEL DEV_SDK DEV_NAME
+declare -A CAMREC_LABEL
 DEV_SERIALS=()
+CAMREC_DEVICE_IDS=()
 DEV_PROBLEMS=""
 CAM_ROWS=()
 PHONE_SERIAL=""
 PHONE_FACING="front"
 PHONE_CAM_SIZE_USED=""
-AUTO_SELECT_SINGLE="${AUTO_SELECT_SINGLE:-0}"   # 1 = skip the list when exactly one phone is found
+AUTO_SELECT_SINGLE="${AUTO_SELECT_SINGLE:-${CAM_TAKEOVER:-1}}"   # 1 = select the only detected phone automatically
+
+scan_camrec_devices() {
+    CAMREC_DEVICE_IDS=()
+    CAMREC_LABEL=()
+    [ -S "$CAMREC_CONTROL_SOCKET" ] || return 0
+    local entry device_id model
+    while IFS='|' read -r device_id model; do
+        [ -n "$device_id" ] || continue
+        CAMREC_DEVICE_IDS+=("$device_id")
+        CAMREC_LABEL[$device_id]="CAM_REC phone: $model"
+    done < <(
+        python3 "$PHONE_CAMERA_BRIDGE" --list 2>/dev/null |
+            python3 -c 'import json,sys; data=json.load(sys.stdin); [sys.stdout.write(d["id"]+"|"+d["model"]+"\n") for d in data.get("devices", [])]' 2>/dev/null
+    )
+}
 
 # choose_item TITLE TEXT CANCEL_LABEL ID LABEL [ID LABEL ...]
 # Shows a list and prints the chosen ID. Returns 1 on cancel/no dialog tool.
@@ -775,6 +803,7 @@ select_phone_camera() {
 
     local choice serial items text auto=$AUTO_SELECT_SINGLE
     while :; do
+        scan_camrec_devices
         if [ "$have_adb" = "1" ]; then
             scan_adb_devices
         else
@@ -784,24 +813,39 @@ select_phone_camera() {
         for serial in "${DEV_SERIALS[@]}"; do
             items+=("dev:$serial" "${DEV_LABEL[$serial]}")
         done
+        local camrec_id
+        for camrec_id in "${CAMREC_DEVICE_IDS[@]}"; do
+            items+=("camrec:$camrec_id" "${CAMREC_LABEL[$camrec_id]}")
+        done
         [ "$have_adb" = "1" ] && items+=("wifi" "Connect a phone over Wi-Fi with adb (enter IP:PORT)...")
         items+=("url" "Network camera app, no adb (IP Webcam / DroidCam / RTSP address)..."
                 "refresh" "Rescan devices"
                 "pc" "Use the PC camera")
 
-        if [ "$have_adb" != "1" ]; then
-            text="adb or scrcpy is not installed, so only the network camera option works."
+        if [ "$have_adb" != "1" ] && [ "${#CAMREC_DEVICE_IDS[@]}" -gt 0 ]; then
+            text="CAM_REC phone connected in standby. Select it to start camera streaming."
+        elif [ "$have_adb" != "1" ]; then
+            text="adb or scrcpy is not installed. Connect CAM_REC in standby or use a network camera URL."
         elif [ "${#DEV_SERIALS[@]}" -eq 0 ]; then
             text="No Android device detected over adb."$'\n'
-            text+="Plug the phone in by USB, use the Wi-Fi option, or use a network camera app (no adb)."
+            if [ "${#CAMREC_DEVICE_IDS[@]}" -eq 0 ]; then
+                text+="Plug in with USB, use Wi-Fi ADB, connect CAM_REC in standby, or use a network camera URL."
+            else
+                text+="A CAM_REC phone is also available in standby."
+            fi
         else
             text="Pick the device to use as your camera."$'\n'
             text+="adb camera streaming needs Android 12 or newer."
         fi
         [ -n "$DEV_PROBLEMS" ] && text+=$'\n\n'"Not usable right now:"$'\n'"$DEV_PROBLEMS"
 
-        if [ "$auto" = "1" ] && [ "${#DEV_SERIALS[@]}" -eq 1 ]; then
-            choice="dev:${DEV_SERIALS[0]}"
+        if [ "$auto" = "1" ] \
+            && [ "$(( ${#DEV_SERIALS[@]} + ${#CAMREC_DEVICE_IDS[@]} ))" -eq 1 ]; then
+            if [ "${#DEV_SERIALS[@]}" -eq 1 ]; then
+                choice="dev:${DEV_SERIALS[0]}"
+            else
+                choice="camrec:${CAMREC_DEVICE_IDS[0]}"
+            fi
         else
             choice=$(choose_item "Phone camera" "$text" "Use PC camera" "${items[@]}") || return 1
         fi
@@ -828,6 +872,11 @@ select_phone_camera() {
                     PHONE_SOURCE="adb"
                     return 0
                 fi
+                ;;
+            camrec:*)
+                PHONE_SOURCE="camrec"
+                PHONE_SERIAL=${choice#camrec:}
+                return 0
                 ;;
         esac
     done
@@ -903,6 +952,34 @@ start_phone_cam() {
         free_phone_camera "$PHONE_SERIAL"
     fi
     _launch_scrcpy "$size" "" && return 0
+    stop_phone_cam
+    return 1
+}
+
+start_camrec_phone_cam() {
+    local device_id=$1 pid i
+    [ -S "$CAMREC_CONTROL_SOCKET" ] || return 1
+    [ -f "$PHONE_CAMERA_BRIDGE" ] || return 1
+    stop_phone_cam
+    free_camera "$PHONE_CAM_DEV"
+    : > "$CAMREC_LOG"
+    python3 "$PHONE_CAMERA_BRIDGE" --stream "$device_id" \
+        --video-device "$PHONE_CAM_DEV" >>"$CAMREC_LOG" 2>&1 9>&- </dev/null &
+    pid=$!
+    echo "$pid" > "$CAMREC_PID_FILE"
+    for i in $(seq 1 100); do
+        if ! kill -0 "$pid" 2>/dev/null; then
+            rm -f "$CAMREC_PID_FILE"
+            return 1
+        fi
+        if grep -q '^STREAM_READY$' "$CAMREC_LOG" 2>/dev/null; then
+            sleep 0.5
+            kill -0 "$pid" 2>/dev/null && return 0
+            rm -f "$CAMREC_PID_FILE"
+            return 1
+        fi
+        sleep 0.25
+    done
     stop_phone_cam
     return 1
 }
@@ -1088,6 +1165,11 @@ start)
                 err=$(grep -vE '^(ffmpeg version|  (built|configuration|lib))' "$NETCAM_LOG" 2>/dev/null | tail -n 6)
                 ui_error "Network camera failed to start:"$'\n'"$err"$'\n\n'"Check that the address opens in a browser on this PC and the phone app is running."$'\n'"Log: $NETCAM_LOG"
             fi
+        elif [ "$PHONE_SOURCE" = "camrec" ] && start_camrec_phone_cam "$PHONE_SERIAL"; then
+            PHONE_OK=1
+        elif [ "$PHONE_SOURCE" = "camrec" ]; then
+            err=$(tail -n 8 "$CAMREC_LOG" 2>/dev/null)
+            ui_error "CAM_REC phone camera failed to start:"$'\n'"${err:-No camera frames arrived. Check that the phone is connected in standby, camera permission is granted, and camera requests are enabled.}"$'\n\n'"Log: $CAMREC_LOG"
         elif start_phone_cam; then
             PHONE_OK=1
         else
@@ -1102,6 +1184,9 @@ start)
         CAM_DEVICE="$PHONE_CAM_DEV"
         if [ "$PHONE_SOURCE" = "net" ]; then
             CAM_FACING=net
+            CAM_MIRROR=0
+        elif [ "$PHONE_SOURCE" = "camrec" ]; then
+            CAM_FACING=camrec
             CAM_MIRROR=0
         else
             CAM_FACING="$PHONE_FACING"
@@ -1340,7 +1425,7 @@ update)
     managed_files=(
         record-toggle.sh record-toggleclear.sh
         rec-bar.py rec-controls.py rec-panel.py rec-ui.py rec-dialog.py
-        circle-cam.py phone-mirror.py mirror-viewer.py direct-mirror.apk adb-cam.sh uninstall.sh
+        circle-cam.py phone-camera-bridge.py phone-mirror.py mirror-viewer.py direct-mirror.apk adb-cam.sh uninstall.sh
     )
     for relative in "${managed_files[@]}"; do
         if [ ! -f "$SCRIPT_DIR/$relative" ] || ! cmp -s "$temp_dir/repo/$relative" "$SCRIPT_DIR/$relative"; then

@@ -58,14 +58,24 @@ Screen sharing is a separate, explicitly approved action and can be stopped
 without dropping the standby connection. The IP, port, and PIN fields start
 blank and none of these connection details are saved by the app.
 
+For the Linux desktop recorder to use the phone camera without ADB, grant
+Camera permission in the phone app and enable **desktop camera requests** before
+connecting in standby. With `CAM_TAKEOVER=1`, the recorder automatically
+selects the only available phone camera source; when both ADB and CAM_REC
+connections are available, choose the source in the recorder dialog. The
+phone opens a back camera stream only after the desktop requests it. Android
+shows its camera privacy indicator and a persistent **Stop camera**
+notification while streaming. The desktop receiver requires inbound TCP
+`28746` for that stream. Stopping the recording also stops camera streaming.
+
 #### Network and firewall setup
 
 The phone must be able to reach the computer running the mirror receiver.
 On the same LAN, use the computer's LAN address, not a VirtualBox NAT address
 such as `10.0.2.15`. For a VM, configure a bridged or host-only adapter that
 the phone can reach, then use that adapter's IPv4 address. The mirror uses
-inbound TCP port `28743`, standby presence uses `28745`, and TCP port `28744`
-is optional and serves the companion APK for download.
+inbound TCP port `28743`, standby presence uses `28745`, the optional camera
+stream uses `28746`, and TCP port `28744` serves the companion APK for download.
 
 On Kali or another Debian-based Linux receiver, inspect the addresses and
 routes with:
@@ -82,6 +92,7 @@ If UFW is active, allow the phone's LAN subnet to reach the receiver. Replace
 sudo ufw status verbose
 sudo ufw allow from 192.168.12.0/23 to any port 28743 proto tcp
 sudo ufw allow from 192.168.12.0/23 to any port 28745 proto tcp
+sudo ufw allow from 192.168.12.0/23 to any port 28746 proto tcp
 # Optional: permit downloading the APK from the receiver
 sudo ufw allow from 192.168.12.0/23 to any port 28744 proto tcp
 ```
@@ -95,6 +106,9 @@ ss -lntp | grep -E ':(28743|28745)'
 nc -vz PHONE_REACHABLE_COMPUTER_IP 28743
 nc -vz PHONE_REACHABLE_COMPUTER_IP 28745
 ```
+
+Port `28746` is opened by the Linux recorder only while a CAM_REC phone camera
+stream is active; it will not appear in the listener check above beforehand.
 
 On Windows, run PowerShell as Administrator. Find the LAN interface name with
 `Get-NetConnectionProfile`, then allow the mirror port only from the local
@@ -308,7 +322,7 @@ private if its source must remain private.
 On Debian/Ubuntu, install the Linux desktop suite `.deb`:
 
 ```bash
-sudo apt install ./cam-rec-mirror_1.1.6_amd64.deb
+sudo apt install ./cam-rec-mirror_1.1.7_amd64.deb
 ```
 
 This package includes both the Linux screen recorder and the phone mirror.
@@ -441,10 +455,17 @@ The recorder depends on `bash`, `python3` with Tkinter, `ffmpeg`, and a Linux
 desktop session. FFmpeg must include its `x11grab` input and `libx264` encoder.
 The circle and fullscreen camera windows also require PyGObject, GTK 3, and
 GStreamer with V4L2 support. The installer checks these requirements and reports
-common package names when something is missing. Phone-camera features additionally use Android Debug Bridge
-(`adb`) and `scrcpy`, or a camera stream URL. Camera capture can use
-`/dev/video0`; phone-camera streaming to a virtual camera may require
-`v4l2loopback`. Some optional dialogs and desktop shortcuts use `zenity`,
+common package names when something is missing. Phone-camera features can use
+Android Debug Bridge (`adb`) and `scrcpy`, a CAM_REC standby connection, or a
+camera stream URL. The CAM_REC stream source
+is supported by the Linux recorder and requires the Linux mirror receiver to
+be running. In the phone app, grant Camera permission and enable **desktop
+camera requests** before connecting in standby. With one available phone and
+`CAM_TAKEOVER=1`, the recorder selects it automatically when recording starts.
+Android displays its camera privacy indicator and an ongoing notification with
+a **Stop camera** action while the stream is active; stopping the recording
+also stops the stream. Camera capture can use `/dev/video0`; phone-camera
+streaming to a virtual camera may require `v4l2loopback`. Some optional dialogs and desktop shortcuts use `zenity`,
 `yad`, `xfconf-query`, and `xdotool`.
 
 ## Behavior and Disclaimer
@@ -484,13 +505,15 @@ legal advice and does not grant permission to access or record anything.
 
 CAM_REC records the screen and audio on the local computer. It contains no Git
 or GitHub integration and does not read Git credentials or push repository
-contents. Optional phone-camera features connect to a phone using ADB or to a
-user-provided stream address.
+contents. Optional phone-camera features use ADB, the explicitly enabled
+CAM_REC phone stream, or a user-provided stream address.
 
 Camera takeover is enabled by default (`CAM_TAKEOVER=1`): when needed, the
-recorder may close local applications using the selected camera, and may
-force-stop camera-using apps on a connected phone. Set `CAM_TAKEOVER=0` to
-disable takeover. Phone auto-rotation can be changed during recording and is
+recorder may close local applications using the selected camera, force-stop
+camera-using apps on an ADB-connected phone, and automatically start a
+previously enabled CAM_REC phone camera stream. Android still requires the
+phone user's Camera permission and explicit CAM_REC opt-in. Set
+`CAM_TAKEOVER=0` to disable automatic takeover. Phone auto-rotation can be changed during recording and is
 restored when recording stops; set `PHONE_AUTOROTATE=0` to disable that
 behavior. Review the scripts before use and only record people or content
 with appropriate permission.

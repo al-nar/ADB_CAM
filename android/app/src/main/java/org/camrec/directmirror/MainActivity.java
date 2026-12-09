@@ -31,6 +31,9 @@ import android.widget.TextView;
 public final class MainActivity extends Activity {
     private static final int REQUEST_CAPTURE = 4101;
     private static final int REQUEST_AUDIO_PERMISSION = 4102;
+    private static final int REQUEST_CAMERA_PERMISSION = 4103;
+    static final String CAMERA_PREFERENCES = "camrec_camera";
+    static final String CAMERA_REQUESTS_ENABLED = "camera_requests_enabled";
     private static final int BACKGROUND = Color.rgb(11, 17, 24);
     private static final int CARD = Color.rgb(18, 29, 39);
     private static final int FIELD = Color.rgb(10, 17, 23);
@@ -50,6 +53,7 @@ public final class MainActivity extends Activity {
     private Button enableControls;
     private Button connectButton;
     private Button disconnectButton;
+    private Button cameraAccessButton;
     private Button startButton;
     private Button stopButton;
     private TextView presenceStatus;
@@ -144,6 +148,15 @@ public final class MainActivity extends Activity {
         presenceStatus = text(PhonePresenceService.getStatus(), 12, MUTED, false);
         presenceStatus.setPadding(0, dp(10), 0, 0);
         connectionCard.addView(presenceStatus, matchWrap());
+        TextView cameraNote = text(
+                "Optional: allow the desktop recorder to request the phone camera while connected.",
+                12, MUTED, false
+        );
+        cameraNote.setPadding(0, dp(13), 0, dp(4));
+        connectionCard.addView(cameraNote, matchWrap());
+        cameraAccessButton = makeButton("", Color.rgb(37, 49, 58), TEXT);
+        cameraAccessButton.setOnClickListener(view -> toggleCameraRequests());
+        connectionCard.addView(cameraAccessButton, matchWrap());
 
         LinearLayout controlsCard = addCard(content, "02  ·  PHONE CONTROLS",
                 "Allow taps, swipes, navigation, and typing from your PC.");
@@ -415,6 +428,47 @@ public final class MainActivity extends Activity {
         disconnectButton.setEnabled(PhonePresenceService.isRunning()
                 || MirrorService.isSessionActive());
         disconnectButton.setAlpha(disconnectButton.isEnabled() ? 1f : 0.55f);
+        boolean cameraEnabled = getSharedPreferences(CAMERA_PREFERENCES, MODE_PRIVATE)
+                .getBoolean(CAMERA_REQUESTS_ENABLED, false);
+        cameraAccessButton.setText(cameraEnabled
+                ? "Disable desktop camera requests"
+                : "Enable desktop camera requests");
+        cameraAccessButton.setEnabled(true);
+        cameraAccessButton.setAlpha(1f);
+    }
+
+    private void toggleCameraRequests() {
+        android.content.SharedPreferences preferences =
+                getSharedPreferences(CAMERA_PREFERENCES, MODE_PRIVATE);
+        boolean enabled = preferences.getBoolean(CAMERA_REQUESTS_ENABLED, false);
+        if (enabled) {
+            preferences.edit().putBoolean(CAMERA_REQUESTS_ENABLED, false).apply();
+            PhonePresenceService.updateCameraAccess(this, false);
+            setStatus("Desktop camera requests disabled.", true);
+            refreshPresenceState();
+            return;
+        }
+        if (checkSelfPermission(Manifest.permission.CAMERA)
+                != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(
+                    new String[]{Manifest.permission.CAMERA},
+                    REQUEST_CAMERA_PERMISSION
+            );
+            return;
+        }
+        enableCameraRequests();
+    }
+
+    private void enableCameraRequests() {
+        getSharedPreferences(CAMERA_PREFERENCES, MODE_PRIVATE).edit()
+                .putBoolean(CAMERA_REQUESTS_ENABLED, true)
+                .apply();
+        PhonePresenceService.updateCameraAccess(this, true);
+        setStatus(
+                "Desktop camera requests enabled. Android will show its camera indicator and a stop notification.",
+                true
+        );
+        refreshPresenceState();
     }
 
     private boolean isPhoneControlsEnabled() {
@@ -445,7 +499,8 @@ public final class MainActivity extends Activity {
                         + "3. Tap Start mirroring only when wanted and approve screen sharing. "
                         + "Declining audio permission only disables phone audio.\n\n"
                         + "4. Enable CAM_REC phone controls in Accessibility for taps, navigation, "
-                        + "and typing.\n\n"
+                        + "and typing. Enable desktop camera requests separately if desired; "
+                        + "Android shows a camera indicator and an ongoing notification while streaming.\n\n"
                         + "Stop sharing without disconnecting, or use Disconnect to end standby too. "
                         + "The background connection uses a small amount of battery and network data."
                 )
@@ -486,7 +541,9 @@ public final class MainActivity extends Activity {
         }
         try {
             PhonePresenceService.start(
-                    this, settings.host, PhonePresenceService.PORT, settings.pin
+                    this, settings.host, PhonePresenceService.PORT, settings.pin,
+                    getSharedPreferences(CAMERA_PREFERENCES, MODE_PRIVATE)
+                            .getBoolean(CAMERA_REQUESTS_ENABLED, false)
             );
             refreshSessionState();
             setStatus("Connecting in standby. You can start screen sharing separately.", true);
@@ -576,6 +633,16 @@ public final class MainActivity extends Activity {
             int requestCode, String[] permissions, int[] grantResults
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQUEST_CAMERA_PERMISSION) {
+            if (grantResults.length > 0
+                    && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                enableCameraRequests();
+            } else {
+                setStatus("Camera permission was denied; desktop camera requests remain off.", false);
+            }
+            refreshPresenceState();
+            return;
+        }
         if (requestCode != REQUEST_AUDIO_PERMISSION || !capturePending) {
             return;
         }

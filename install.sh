@@ -63,6 +63,7 @@ files=(
     rec-ui.py
     rec-dialog.py
     circle-cam.py
+    phone-camera-bridge.py
     phone-mirror.py
     mirror-viewer.py
     mirror_viewer.py

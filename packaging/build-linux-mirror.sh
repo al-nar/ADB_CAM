@@ -29,6 +29,11 @@ these in the Android companion app and tap Connect in standby. Screen sharing
 starts only after you tap Start mirroring and approve Android's prompt. Keep
 this folder together; the executable uses files in _internal.
 
+The Linux screen recorder can also request the phone camera without ADB.
+Grant Camera permission and enable desktop camera requests in CAM_REC, keep
+the mirror receiver running, and allow inbound TCP port 28746. Android shows
+the camera indicator and a stop notification during capture.
+
 Debian/Ubuntu runtime packages:
   libgtk-3-0 adwaita-icon-theme gir1.2-gtk-3.0 gir1.2-gstreamer-1.0
   gstreamer1.0-plugins-base gstreamer1.0-plugins-good
@@ -44,5 +49,5 @@ install -m 644 "$ROOT_DIR/cam-rec-mirror.svg" "$OUTPUT_DIR/cam-rec-mirror.svg"
     tar -czf CAM_REC-Linux-Phone-Mirror-x86_64.tar.gz \
         CAM_REC-Mirror CAM_REC-Mirror-Linux-README.txt install.sh cam-rec-mirror.svg
 )
-CAM_REC_DESKTOP_VERSION=1.1.6 "$ROOT_DIR/packaging/build-linux-deb.sh"
+CAM_REC_DESKTOP_VERSION=1.1.7 "$ROOT_DIR/packaging/build-linux-deb.sh"
 printf 'Created %s/CAM_REC-Linux-Phone-Mirror-x86_64.tar.gz\n' "$OUTPUT_DIR"
