@@ -14,9 +14,14 @@ import android.os.PowerManager;
 import android.os.Bundle;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
+import android.media.AudioAttributes;
+import android.media.AudioFormat;
+import android.media.AudioPlaybackCaptureConfiguration;
+import android.media.AudioRecord;
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
 import android.media.MediaFormat;
+import android.media.MediaRecorder;
 import android.media.projection.MediaProjection;
 import android.media.projection.MediaProjectionManager;
 import android.os.Build;
@@ -41,6 +46,7 @@ import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 
 public final class MirrorService extends Service {
     private static final String TAG = "CamRecMirror";
@@ -49,6 +55,11 @@ public final class MirrorService extends Service {
     private static final String ACTION_STOP = "org.camrec.directmirror.STOP";
     private static final int MAX_DIMENSION = 1280;
     private static final int FRAME_RATE = 30;
+    private static final int AUDIO_SAMPLE_RATE = 48000;
+    private static final int AUDIO_FRAME_SAMPLES = 1024;
+    private static final int AUDIO_PACKET_MARKER = -2;
+    private static final int AUDIO_MICROPHONE = 1;
+    private static final int AUDIO_PLAYBACK = 2;
     private static final long RECONNECT_DELAY_MS = 2000;
     private static final long MAX_RECONNECT_DELAY_MS = 15000;
     static final String STATE_IDLE = "IDLE";
@@ -114,6 +125,15 @@ public final class MirrorService extends Service {
     private MediaProjection projection;
     private VirtualDisplay virtualDisplay;
     private MediaCodec encoder;
+    private AudioRecord microphoneRecord;
+    private AudioRecord playbackRecord;
+    private MediaCodec microphoneAudioEncoder;
+    private MediaCodec playbackAudioEncoder;
+    private volatile Thread microphoneAudioThread;
+    private volatile Thread playbackAudioThread;
+    private volatile boolean audioRunning;
+    private volatile boolean audioNegotiated;
+    private volatile boolean audioWriteErrorLogged;
     private DataOutputStream streamOutput;
     private PowerManager.WakeLock cpuWakeLock;
     private WifiManager.WifiLock wifiWakeLock;
@@ -141,10 +161,16 @@ public final class MirrorService extends Service {
 
         updateSessionState(STATE_STARTING, "Starting screen sharing…");
         try {
+            int foregroundTypes = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                    && checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
+                            == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                foregroundTypes |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
+            }
             startForeground(
                     NOTIFICATION_ID,
                     buildNotification(),
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+                    foregroundTypes
             );
         } catch (RuntimeException error) {
             updateSessionState(
@@ -275,7 +301,6 @@ public final class MirrorService extends Service {
             if (virtualDisplay == null) {
                 throw new IOException("Android could not create a virtual display.");
             }
-
             long reconnectDelay = RECONNECT_DELAY_MS;
             while (running) {
                 try {
@@ -389,6 +414,7 @@ public final class MirrorService extends Service {
             if (!running) {
                 throw new IOException("Screen sharing was stopped.");
             }
+
             pendingSocket = newSocket;
         }
         try {
@@ -434,6 +460,8 @@ public final class MirrorService extends Service {
                 socket = newSocket;
                 pendingSocket = null;
                 streamOutput = output;
+                audioNegotiated = false;
+                audioWriteErrorLogged = false;
             }
             Thread controlThread = new Thread(
                     () -> readControls(newSocket, output), "mirror-controls"
@@ -451,6 +479,264 @@ public final class MirrorService extends Service {
             }
             throw error;
         }
+    }
+
+    private synchronized void startAudioCapture() {
+        if (audioRunning) {
+            return;
+        }
+        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            Log.i(TAG, "Phone audio capture is disabled because microphone permission was denied.");
+            return;
+        }
+        try {
+            int minimumBufferSize = AudioRecord.getMinBufferSize(
+                    AUDIO_SAMPLE_RATE,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT
+            );
+            if (minimumBufferSize <= 0) {
+                throw new IllegalStateException("Android could not determine the audio buffer size.");
+            }
+            int bufferSize = Math.max(minimumBufferSize, AUDIO_FRAME_SAMPLES * 4);
+            AudioFormat audioFormat = new AudioFormat.Builder()
+                    .setSampleRate(AUDIO_SAMPLE_RATE)
+                    .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .build();
+            microphoneRecord = new AudioRecord.Builder()
+                    .setAudioSource(MediaRecorder.AudioSource.MIC)
+                    .setAudioFormat(audioFormat)
+                    .setBufferSizeInBytes(bufferSize)
+                    .build();
+            AudioPlaybackCaptureConfiguration playbackConfig =
+                    new AudioPlaybackCaptureConfiguration.Builder(projection)
+                            .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
+                            .addMatchingUsage(AudioAttributes.USAGE_GAME)
+                            .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
+                            .build();
+            playbackRecord = new AudioRecord.Builder()
+                    .setAudioPlaybackCaptureConfig(playbackConfig)
+                    .setAudioFormat(audioFormat)
+                    .setBufferSizeInBytes(bufferSize)
+                    .build();
+            if (microphoneRecord.getState() != AudioRecord.STATE_INITIALIZED
+                    || playbackRecord.getState() != AudioRecord.STATE_INITIALIZED) {
+                throw new IllegalStateException("Android could not initialize phone audio capture.");
+            }
+            microphoneAudioEncoder = createAudioEncoder();
+            playbackAudioEncoder = createAudioEncoder();
+            microphoneRecord.startRecording();
+            playbackRecord.startRecording();
+            audioRunning = true;
+            microphoneAudioThread = new Thread(
+                    () -> streamAudio(
+                            microphoneRecord, microphoneAudioEncoder, AUDIO_MICROPHONE
+                    ),
+                    "mirror-microphone-audio"
+            );
+            microphoneAudioThread.setDaemon(true);
+            microphoneAudioThread.start();
+            playbackAudioThread = new Thread(
+                    () -> streamAudio(playbackRecord, playbackAudioEncoder, AUDIO_PLAYBACK),
+                    "mirror-playback-audio"
+            );
+            playbackAudioThread.setDaemon(true);
+            playbackAudioThread.start();
+        } catch (IOException | IllegalArgumentException | IllegalStateException
+                 | SecurityException error) {
+            Log.e(TAG, "Phone audio capture could not start; screen mirroring remains active.", error);
+            audioRunning = false;
+            releaseAudioCapture();
+            publishConnectionState("Phone audio unavailable · screen sharing remains active");
+        }
+    }
+
+    private MediaCodec createAudioEncoder() throws IOException {
+        MediaFormat format = MediaFormat.createAudioFormat(
+                MediaFormat.MIMETYPE_AUDIO_AAC, AUDIO_SAMPLE_RATE, 1
+        );
+        format.setInteger(
+                MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC
+        );
+        format.setInteger(MediaFormat.KEY_BIT_RATE, 96000);
+        format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, AUDIO_FRAME_SAMPLES * 2);
+        MediaCodec audioEncoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC);
+        try {
+            audioEncoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+            audioEncoder.start();
+            return audioEncoder;
+        } catch (IllegalArgumentException | IllegalStateException error) {
+            audioEncoder.release();
+            throw error;
+        }
+    }
+
+    private void streamAudio(AudioRecord record, MediaCodec audioEncoder, int track) {
+        short[] samples = new short[AUDIO_FRAME_SAMPLES];
+        while (running && audioRunning) {
+            try {
+                int sampleCount = record.read(
+                        samples, 0, samples.length, AudioRecord.READ_BLOCKING
+                );
+                if (sampleCount == AUDIO_FRAME_SAMPLES) {
+                    encodeAudioSamples(audioEncoder, samples, track);
+                } else if (sampleCount < 0) {
+                    audioRunning = false;
+                    Log.e(TAG, "Phone audio source returned error " + sampleCount + ".");
+                    releaseAudioCapture();
+                    return;
+                }
+            } catch (IllegalStateException error) {
+                if (running && audioRunning) {
+                    audioRunning = false;
+                    Log.e(TAG, "Phone audio capture stopped unexpectedly.", error);
+                }
+                releaseAudioCapture();
+                return;
+            } catch (IOException error) {
+                if (running && !audioWriteErrorLogged) {
+                    audioWriteErrorLogged = true;
+                    Log.e(TAG, "Could not send phone audio to the desktop.", error);
+                }
+            }
+        }
+    }
+
+    private void encodeAudioSamples(MediaCodec audioEncoder, short[] samples, int track)
+            throws IOException {
+        if (audioEncoder == null) {
+            return;
+        }
+        int inputIndex = audioEncoder.dequeueInputBuffer(10000);
+        if (inputIndex >= 0) {
+            ByteBuffer input = audioEncoder.getInputBuffer(inputIndex);
+            if (input == null || input.capacity() < samples.length * 2) {
+                audioEncoder.queueInputBuffer(inputIndex, 0, 0, 0, 0);
+                throw new IOException("Android provided an undersized audio encoder buffer.");
+            }
+            input.clear();
+            input.order(ByteOrder.LITTLE_ENDIAN);
+            for (short sample : samples) {
+                input.putShort(sample);
+            }
+            audioEncoder.queueInputBuffer(inputIndex, 0, samples.length * 2, 0, 0);
+        }
+        MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+        int outputIndex;
+        while ((outputIndex = audioEncoder.dequeueOutputBuffer(info, 0)) >= 0) {
+            try {
+                if (info.size > 0
+                        && (info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
+                    ByteBuffer output = audioEncoder.getOutputBuffer(outputIndex);
+                    if (output != null) {
+                        output.position(info.offset);
+                        output.limit(info.offset + info.size);
+                        byte[] payload = new byte[info.size];
+                        output.get(payload);
+                        writeAudioPacket(track, addAacAdtsHeader(payload));
+                    }
+                }
+            } finally {
+                audioEncoder.releaseOutputBuffer(outputIndex, false);
+            }
+        }
+    }
+
+    private byte[] addAacAdtsHeader(byte[] payload) {
+        int frameLength = payload.length + 7;
+        byte[] frame = new byte[frameLength];
+        frame[0] = (byte) 0xff;
+        frame[1] = (byte) 0xf1;
+        frame[2] = (byte) 0x4c;
+        frame[3] = (byte) (0x40 | ((frameLength >> 11) & 0x03));
+        frame[4] = (byte) ((frameLength >> 3) & 0xff);
+        frame[5] = (byte) (((frameLength & 0x07) << 5) | 0x1f);
+        frame[6] = (byte) 0xfc;
+        System.arraycopy(payload, 0, frame, 7, payload.length);
+        return frame;
+    }
+
+    private void writeAudioPacket(int track, byte[] bytes) throws IOException {
+        if (!audioNegotiated) {
+            return;
+        }
+        DataOutputStream output = streamOutput;
+        if (output == null) {
+            return;
+        }
+        synchronized (output) {
+            output.writeInt(AUDIO_PACKET_MARKER);
+            output.writeInt(track);
+            output.writeInt(bytes.length);
+            output.write(bytes);
+            output.flush();
+        }
+    }
+
+    private synchronized void releaseAudioCapture() {
+        audioRunning = false;
+        audioNegotiated = false;
+        Thread activeMicrophoneThread = microphoneAudioThread;
+        microphoneAudioThread = null;
+        if (activeMicrophoneThread != null) {
+            activeMicrophoneThread.interrupt();
+        }
+        Thread activePlaybackThread = playbackAudioThread;
+        playbackAudioThread = null;
+        if (activePlaybackThread != null) {
+            activePlaybackThread.interrupt();
+        }
+        AudioRecord activeMicrophone = microphoneRecord;
+        microphoneRecord = null;
+        stopAndRelease(activeMicrophone);
+        AudioRecord activePlayback = playbackRecord;
+        playbackRecord = null;
+        stopAndRelease(activePlayback);
+        joinAudioThread(activeMicrophoneThread);
+        joinAudioThread(activePlaybackThread);
+        releaseEncoder(microphoneAudioEncoder);
+        microphoneAudioEncoder = null;
+        releaseEncoder(playbackAudioEncoder);
+        playbackAudioEncoder = null;
+    }
+
+    private void joinAudioThread(Thread thread) {
+        if (thread == null || thread == Thread.currentThread()) {
+            return;
+        }
+        try {
+            thread.join(500);
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private void stopAndRelease(AudioRecord record) {
+        if (record == null) {
+            return;
+        }
+        try {
+            if (record.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) {
+                record.stop();
+            }
+        } catch (IllegalStateException error) {
+            Log.w(TAG, "Could not stop a phone audio capture source.", error);
+        }
+        record.release();
+    }
+
+    private void releaseEncoder(MediaCodec activeEncoder) {
+        if (activeEncoder == null) {
+            return;
+        }
+        try {
+            activeEncoder.stop();
+        } catch (IllegalStateException error) {
+            Log.w(TAG, "Could not stop a phone audio encoder.", error);
+        }
+        activeEncoder.release();
     }
 
     private String readHandshakeLine(Socket connection) throws IOException {
@@ -613,6 +899,11 @@ public final class MirrorService extends Service {
                     }
                     continue;
                 }
+                if ("AUDIO 1".equals(command)) {
+                    audioNegotiated = true;
+                    startAudioCapture();
+                    continue;
+                }
                 if (command.startsWith("QUALITY ")) {
                     boolean changed = updateBitrate(command.substring("QUALITY ".length()));
                     if (statusNegotiated) {
@@ -727,6 +1018,7 @@ public final class MirrorService extends Service {
         }
         captureReleased = true;
         disconnectReceiver();
+        releaseAudioCapture();
         if (virtualDisplay != null) {
             virtualDisplay.release();
             virtualDisplay = null;
@@ -769,6 +1061,7 @@ public final class MirrorService extends Service {
             connectingSocket = pendingSocket;
             pendingSocket = null;
             streamOutput = null;
+            audioNegotiated = false;
         }
         closeSocket(activeSocket);
         if (connectingSocket != activeSocket) {

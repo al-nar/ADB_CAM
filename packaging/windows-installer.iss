@@ -1,5 +1,5 @@
 #define AppName "CAM_REC Desktop Suite"
-#define AppVersion "1.2.2"
+#define AppVersion "1.2.4"
 #define AppPublisher "CAM_REC"
 
 [Setup]

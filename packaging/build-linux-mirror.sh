@@ -24,8 +24,10 @@ cat > "$OUTPUT_DIR/CAM_REC-Mirror-Linux-README.txt" <<'EOF'
 CAM_REC Direct Phone Mirror (Linux x86_64)
 
 Run ./CAM_REC-Mirror from a terminal. The receiver prints its network address,
-port, and temporary pairing PIN. Enter these in the Android companion app.
-Keep this folder together; the executable uses files in _internal.
+mirror port (28743), standby port (28745), and temporary pairing PIN. Enter
+these in the Android companion app and tap Connect in standby. Screen sharing
+starts only after you tap Start mirroring and approve Android's prompt. Keep
+this folder together; the executable uses files in _internal.
 
 Debian/Ubuntu runtime packages:
   libgtk-3-0 adwaita-icon-theme gir1.2-gtk-3.0 gir1.2-gstreamer-1.0
@@ -42,5 +44,5 @@ install -m 644 "$ROOT_DIR/cam-rec-mirror.svg" "$OUTPUT_DIR/cam-rec-mirror.svg"
     tar -czf CAM_REC-Linux-Phone-Mirror-x86_64.tar.gz \
         CAM_REC-Mirror CAM_REC-Mirror-Linux-README.txt install.sh cam-rec-mirror.svg
 )
-CAM_REC_DESKTOP_VERSION=1.1.3 "$ROOT_DIR/packaging/build-linux-deb.sh"
+CAM_REC_DESKTOP_VERSION=1.1.5 "$ROOT_DIR/packaging/build-linux-deb.sh"
 printf 'Created %s/CAM_REC-Linux-Phone-Mirror-x86_64.tar.gz\n' "$OUTPUT_DIR"

@@ -2,6 +2,8 @@
 """Windows receiver and interactive viewer for CAM_REC Android mirroring."""
 
 import base64
+from array import array
+from collections import deque
 import http.server
 import ipaddress
 import io
@@ -24,9 +26,12 @@ from PIL import Image, ImageTk
 APP_NAME = "CAM_REC Phone Mirror"
 DEFAULT_PORT = 28743
 APK_PORT = 28744
+PRESENCE_PORT = 28745
 MAX_PACKET_SIZE = 8 * 1024 * 1024
 MAX_STATUS_SIZE = 4096
 STATUS_PACKET_MARKER = -1
+AUDIO_PACKET_MARKER = -2
+AUDIO_TRACKS = {1: "microphone", 2: "playback"}
 
 
 def bundled_path(filename):
@@ -78,6 +83,17 @@ class PhoneMirror:
         self.normal_geometry = None
         self.frame_image = None
         self.frame_size = (0, 0)
+        self.pending_frame_lock = threading.Lock()
+        self.pending_frame = None
+        self.audio_queue_lock = threading.Lock()
+        self.audio_queues = {"microphone": deque(), "playback": deque()}
+        self.audio_queue_offsets = {"microphone": 0, "playback": 0}
+        self.audio_enabled = {"microphone": True, "playback": True}
+        self.audio_decoders = {}
+        self.audio_resamplers = {}
+        self.audio_output_stream = None
+        self.sounddevice = None
+        self.audio_output_disabled = False
         self.photo = None
         self.display_rect = (0, 0, 1, 1)
         self.scroll_position = 0.5
@@ -87,6 +103,10 @@ class PhoneMirror:
         self.recording = None
         self.recording_path = None
         self.server = None
+        self.presence_server = None
+        self.presence_lock = threading.Lock()
+        self.presence_devices = {}
+        self.waiting_status = ""
         self.apk_server = None
         self.pin = f"{secrets.randbelow(1_000_000):06d}"
 
@@ -128,6 +148,33 @@ class PhoneMirror:
         self.tools_menu.add_command(
             label="Send PC clipboard text…", command=self.send_clipboard
         )
+        self.tools_menu.add_separator()
+        audio_menu = tk.Menu(self.tools_menu, tearoff=False)
+        self.tools_menu.add_cascade(label="Audio sources", menu=audio_menu)
+        self.audio_vars = {}
+        for track, label in (
+            ("microphone", "Phone microphone"),
+            ("playback", "Phone app/media audio"),
+        ):
+            variable = tk.BooleanVar(master=self.root, value=True)
+            self.audio_vars[track] = variable
+            audio_menu.add_checkbutton(
+                label=label,
+                variable=variable,
+                command=lambda selected=track, selected_var=variable:
+                    self.toggle_audio_source(selected, selected_var.get()),
+            )
+        phone_keys_menu = tk.Menu(self.tools_menu, tearoff=False)
+        for label, command in (
+            ("Volume up", "VOLUME_UP"),
+            ("Volume down", "VOLUME_DOWN"),
+            ("Lock screen", "LOCK_SCREEN"),
+        ):
+            phone_keys_menu.add_command(
+                label=label,
+                command=lambda action=command: self.send_command(action),
+            )
+        self.tools_menu.add_cascade(label="Phone keys", menu=phone_keys_menu)
         self.tools_button.configure(menu=self.tools_menu)
         self.tools_button.pack(side="right", padx=2)
 
@@ -166,8 +213,10 @@ class PhoneMirror:
             return
         self.server = server
         addresses = local_ipv4_addresses()
-        self.root.after(0, self.status.set, self.waiting_message(addresses))
+        self.waiting_status = self.waiting_message(addresses)
+        self.root.after(0, self.status.set, self.waiting_status)
         self.start_apk_server(addresses)
+        self.start_presence_listener()
         while not self.closed:
             try:
                 connection, address = server.accept()
@@ -180,9 +229,100 @@ class PhoneMirror:
                 continue
             self.root.after(0, self.attach, connection, address[0])
 
+    def start_presence_listener(self):
+        server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        server.settimeout(1)
+        try:
+            server.bind(("0.0.0.0", PRESENCE_PORT))
+            server.listen(5)
+        except OSError as error:
+            server.close()
+            self.root.after(
+                0,
+                self.show_error,
+                f"Could not listen for standby connections on port {PRESENCE_PORT}: {error}",
+            )
+            return
+        self.presence_server = server
+        threading.Thread(
+            target=self.serve_presence, args=(server,), daemon=True
+        ).start()
+
+    def serve_presence(self, server):
+        while not self.closed:
+            try:
+                connection, address = server.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+            threading.Thread(
+                target=self.handle_presence,
+                args=(connection, address[0]),
+                daemon=True,
+            ).start()
+
+    def handle_presence(self, connection, address):
+        model = "Android phone"
+        try:
+            connection.settimeout(10)
+            reader = connection.makefile("rb")
+            handshake = reader.readline(257)
+            parts = handshake.rstrip(b"\n").split(b" ", 2)
+            if (
+                not handshake.endswith(b"\n")
+                or len(handshake) > 256
+                or len(parts) != 3
+                or parts[0] != b"CAMREC-PRESENCE/1"
+                or not secrets.compare_digest(parts[1], self.pin.encode("ascii"))
+            ):
+                connection.sendall(b"ERR PAIRING\n")
+                return
+            model = base64.b64decode(parts[2], validate=True).decode("utf-8").strip()
+            if not model or any(ord(char) < 32 for char in model):
+                raise ValueError("Invalid phone model name.")
+            connection.sendall(b"OK\n")
+            connection.settimeout(20)
+            with self.presence_lock:
+                self.presence_devices[connection] = f"{model} · {address}"
+                online = list(self.presence_devices.values())
+            self.root.after(0, self.update_presence_status, online)
+            while not self.closed:
+                if reader.readline(32) != b"PING\n":
+                    break
+                connection.sendall(b"PONG\n")
+        except (OSError, UnicodeDecodeError, ValueError) as error:
+            if not self.closed:
+                self.root.after(
+                    0, self.status.set,
+                    f"Standby connection ended · {error}",
+                )
+        finally:
+            with self.presence_lock:
+                self.presence_devices.pop(connection, None)
+                online = list(self.presence_devices.values())
+            try:
+                connection.close()
+            except OSError:
+                pass
+            if not self.closed:
+                self.root.after(0, self.update_presence_status, online)
+
+    def update_presence_status(self, online):
+        if self.connection is not None:
+            return
+        self.status.set(
+            f"Phone connected in standby · {online[0]}"
+            if online else self.waiting_status
+        )
+
     def waiting_message(self, addresses):
         ips = ", ".join(addresses) if addresses else "not detected"
-        message = f"Waiting for phone · IPs: {ips} · Port: {self.port} · PIN: {self.pin}"
+        message = (
+            f"Waiting for phone · IPs: {ips} · Mirror port: {self.port} · "
+            f"Standby port: {PRESENCE_PORT} · PIN: {self.pin}"
+        )
         if self.apk_server is not None and addresses:
             apk_urls = ", ".join(
                 f"http://{address}:{APK_PORT}/direct-mirror.apk"
@@ -241,7 +381,8 @@ class PhoneMirror:
             return
         self.apk_server = server
         threading.Thread(target=server.serve_forever, daemon=True).start()
-        self.root.after(0, self.status.set, self.waiting_message(addresses))
+        self.waiting_status = self.waiting_message(addresses)
+        self.root.after(0, self.status.set, self.waiting_status)
 
     def attach(self, connection, address):
         if self.closed:
@@ -254,7 +395,16 @@ class PhoneMirror:
                 pass
         self.connection = connection
         self.status.set(f"Connected to phone · {address}")
+        with self.pending_frame_lock:
+            self.pending_frame = None
+        with self.audio_queue_lock:
+            for queue in self.audio_queues.values():
+                queue.clear()
+            self.audio_queue_offsets = {"microphone": 0, "playback": 0}
+        self.audio_decoders.clear()
+        self.audio_resamplers.clear()
         self.send_command("HELLO 1")
+        self.send_command("AUDIO 1")
         threading.Thread(target=self.read_stream, args=(connection,), daemon=True).start()
 
     def read_stream(self, connection):
@@ -278,6 +428,21 @@ class PhoneMirror:
                         break
                     self.root.after(0, self.handle_phone_status, status_data.decode("utf-8", "replace"))
                     continue
+                if size == AUDIO_PACKET_MARKER:
+                    track_bytes = receive_exact(connection, 4)
+                    audio_size_bytes = receive_exact(connection, 4)
+                    if track_bytes is None or audio_size_bytes is None:
+                        break
+                    track_id = struct.unpack(">I", track_bytes)[0]
+                    track = AUDIO_TRACKS.get(track_id)
+                    audio_size = struct.unpack(">I", audio_size_bytes)[0]
+                    if track is None or not 0 < audio_size <= MAX_PACKET_SIZE:
+                        raise ValueError("Invalid phone audio packet.")
+                    audio_packet = receive_exact(connection, audio_size)
+                    if audio_packet is None:
+                        break
+                    self.handle_audio_packet(track, audio_packet)
+                    continue
                 if not 0 < size <= MAX_PACKET_SIZE:
                     raise ValueError(f"Invalid phone video packet size: {size}")
                 packet_data = receive_exact(connection, size)
@@ -290,8 +455,8 @@ class PhoneMirror:
                         self.root.after(0, self.stop_recording, False)
                 for packet in decoder.parse(packet_data):
                     for frame in decoder.decode(packet):
-                        image = frame.to_image().convert("RGB")
-                        self.root.after(0, self.update_frame, image, frame.width, frame.height)
+                        with self.pending_frame_lock:
+                            self.pending_frame = frame
         except (OSError, ValueError, av.error.FFmpegError) as error:
             message = f"Phone stream ended · {error}"
         finally:
@@ -302,7 +467,106 @@ class PhoneMirror:
                 except OSError:
                     pass
                 if not self.closed:
-                    self.root.after(0, self.status.set, message)
+                    self.root.after(0, self.show_presence_or_message, message)
+
+    def show_presence_or_message(self, message):
+        with self.presence_lock:
+            online = list(self.presence_devices.values())
+        self.status.set(
+            f"Phone connected in standby · {online[0]}"
+            if online else message
+        )
+
+    def handle_audio_packet(self, track, packet_data):
+        if not self.ensure_audio_output():
+            return
+        decoder = self.audio_decoders.get(track)
+        if decoder is None:
+            decoder = av.CodecContext.create("aac", "r")
+            self.audio_decoders[track] = decoder
+            self.audio_resamplers[track] = av.AudioResampler(
+                format="s16", layout="mono", rate=48000
+            )
+        packet = av.Packet(packet_data)
+        for frame in decoder.decode(packet):
+            for pcm_frame in self.audio_resamplers[track].resample(frame):
+                samples = array("h")
+                samples.frombytes(bytes(pcm_frame.planes[0]))
+                with self.audio_queue_lock:
+                    if not self.audio_enabled[track]:
+                        continue
+                    queue = self.audio_queues[track]
+                    if len(queue) >= 12:
+                        queue.popleft()
+                        self.audio_queue_offsets[track] = 0
+                    queue.append(samples)
+
+    def ensure_audio_output(self):
+        if self.audio_output_stream is not None:
+            return True
+        if self.audio_output_disabled:
+            return False
+        try:
+            import sounddevice as sd
+        except ImportError as error:
+            self.audio_output_disabled = True
+            self.root.after(0, self.status.set, f"Phone audio unavailable · {error}")
+            return False
+        try:
+            self.audio_output_stream = sd.RawOutputStream(
+                samplerate=48000,
+                channels=1,
+                dtype="int16",
+                callback=self.audio_output_callback,
+            )
+            self.audio_output_stream.start()
+            self.sounddevice = sd
+            return True
+        except (OSError, sd.PortAudioError) as error:
+            self.audio_output_stream = None
+            self.audio_output_disabled = True
+            self.root.after(0, self.status.set, f"Phone audio output unavailable · {error}")
+            return False
+
+    def take_audio_samples(self, track, frame_count):
+        samples = array("h")
+        with self.audio_queue_lock:
+            if not self.audio_enabled[track]:
+                return samples
+            queue = self.audio_queues[track]
+            offset = self.audio_queue_offsets[track]
+            while queue and len(samples) < frame_count:
+                available = queue[0]
+                count = min(frame_count - len(samples), len(available) - offset)
+                samples.extend(available[offset:offset + count])
+                offset += count
+                if offset == len(available):
+                    queue.popleft()
+                    offset = 0
+            self.audio_queue_offsets[track] = offset
+        return samples
+
+    def audio_output_callback(self, output, frame_count, _time_info, _status):
+        microphone = self.take_audio_samples("microphone", frame_count)
+        playback = self.take_audio_samples("playback", frame_count)
+        mixed = array("h", [0]) * frame_count
+        active_tracks = sum(bool(samples) for samples in (microphone, playback))
+        if active_tracks:
+            for index in range(frame_count):
+                sample = 0
+                if index < len(microphone):
+                    sample += microphone[index]
+                if index < len(playback):
+                    sample += playback[index]
+                mixed[index] = max(-32768, min(32767, sample // active_tracks))
+        output[:] = mixed.tobytes()
+
+    def toggle_audio_source(self, track, enabled):
+        with self.audio_queue_lock:
+            self.audio_enabled[track] = enabled
+            if not enabled:
+                self.audio_queues[track].clear()
+                self.audio_queue_offsets[track] = 0
 
     def handle_phone_status(self, message):
         parts = message.split()
@@ -390,6 +654,12 @@ class PhoneMirror:
     def schedule_draw(self):
         if self.closed:
             return
+        with self.pending_frame_lock:
+            frame = self.pending_frame
+            self.pending_frame = None
+        if frame is not None:
+            image = frame.to_image().convert("RGB")
+            self.update_frame(image, frame.width, frame.height)
         self.draw_frame()
         self.root.after(33, self.schedule_draw)
 
@@ -693,10 +963,26 @@ class PhoneMirror:
                 pass
         if self.server:
             self.server.close()
+        if self.presence_server:
+            self.presence_server.close()
+        with self.presence_lock:
+            presence_connections = list(self.presence_devices)
+            self.presence_devices.clear()
+        for connection in presence_connections:
+            try:
+                connection.close()
+            except OSError:
+                pass
         if self.apk_server:
             self.apk_server.shutdown()
         if self.recording is not None:
             self.stop_recording()
+        if self.audio_output_stream is not None:
+            try:
+                self.audio_output_stream.stop()
+                self.audio_output_stream.close()
+            except (OSError, self.sounddevice.PortAudioError) as error:
+                print(f"Could not stop phone audio output: {error}", file=sys.stderr)
         self.root.destroy()
 
 

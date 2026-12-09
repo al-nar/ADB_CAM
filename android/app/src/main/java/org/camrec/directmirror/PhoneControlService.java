@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.GestureDescription;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.media.AudioManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.util.Base64;
@@ -71,6 +72,12 @@ public final class PhoneControlService extends AccessibilityService {
                 return performGlobalAction(GLOBAL_ACTION_HOME);
             case "RECENTS":
                 return performGlobalAction(GLOBAL_ACTION_RECENTS);
+            case "VOLUME_UP":
+                return adjustMediaVolume(AudioManager.ADJUST_RAISE);
+            case "VOLUME_DOWN":
+                return adjustMediaVolume(AudioManager.ADJUST_LOWER);
+            case "LOCK_SCREEN":
+                return performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN);
             case "TAP":
                 return parts.length == 3 && dispatchTap(parts[1], parts[2]);
             case "SWIPE":
@@ -100,6 +107,19 @@ public final class PhoneControlService extends AccessibilityService {
             default:
                 return false;
         }
+    }
+
+    private boolean adjustMediaVolume(int direction) {
+        AudioManager audioManager = getSystemService(AudioManager.class);
+        if (audioManager == null) {
+            return false;
+        }
+        audioManager.adjustStreamVolume(
+                AudioManager.STREAM_MUSIC,
+                direction,
+                AudioManager.FLAG_SHOW_UI
+        );
+        return true;
     }
 
     private boolean typeIntoFocusedField(String encoded) {

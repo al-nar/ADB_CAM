@@ -20,6 +20,8 @@ MAX_PACKET_SIZE = 8 * 1024 * 1024
 MAX_STATUS_SIZE = 4096
 MAX_TYPED_TEXT_BYTES = 16000
 STATUS_PACKET_MARKER = -1
+AUDIO_PACKET_MARKER = -2
+AUDIO_TRACKS = {1: "microphone", 2: "playback"}
 
 
 def receive_exact(connection, size):
@@ -41,6 +43,9 @@ class MirrorViewer(Gtk.Window):
         self.frame_surface = None
         self.frame_width = 0
         self.frame_height = 0
+        self.pending_frame_lock = threading.Lock()
+        self.pending_frame = None
+        self.audio_muted = {"microphone": False, "playback": False}
         self.drag_origin = None
         self.drag_button = None
         self.window_drag_origin = None
@@ -158,6 +163,35 @@ class MirrorViewer(Gtk.Window):
             item.connect("toggled", self.on_quality_changed, bitrate)
             quality_menu.append(item)
 
+        audio_item = Gtk.MenuItem.new_with_label("Audio sources")
+        audio_menu = Gtk.Menu()
+        audio_item.set_submenu(audio_menu)
+        tools_menu.append(audio_item)
+        for track, label in (
+            ("microphone", "Phone microphone"),
+            ("playback", "Phone app/media audio"),
+        ):
+            item = Gtk.CheckMenuItem.new_with_label(label)
+            item.set_active(True)
+            item.connect("toggled", self.on_audio_source_toggled, track)
+            audio_menu.append(item)
+
+        phone_keys_item = Gtk.MenuItem.new_with_label("Phone keys")
+        phone_keys_menu = Gtk.Menu()
+        phone_keys_item.set_submenu(phone_keys_menu)
+        tools_menu.append(phone_keys_item)
+        for label, command in (
+            ("Volume up", "VOLUME_UP"),
+            ("Volume down", "VOLUME_DOWN"),
+            ("Lock screen", "LOCK_SCREEN"),
+        ):
+            item = Gtk.MenuItem.new_with_label(label)
+            item.connect(
+                "activate",
+                lambda _item, action=command: self.send_command(action),
+            )
+            phone_keys_menu.append(item)
+
         tools_menu.append(Gtk.SeparatorMenuItem())
         adb_tools_item = Gtk.MenuItem.new_with_label("Open ADB tools…")
         adb_tools_item.connect("activate", self.open_phone_tools)
@@ -209,15 +243,43 @@ class MirrorViewer(Gtk.Window):
             "video/x-raw,format=BGRx ! "
             "appsink name=mirror_sink emit-signals=true sync=false max-buffers=1 drop=true"
         )
+        self.audio_pipeline = Gst.parse_launch(
+            "audiomixer name=audio_mix ! audioconvert ! audioresample ! autoaudiosink "
+            "appsrc name=mic_source is-live=true do-timestamp=true block=true "
+            "format=time caps=audio/mpeg,mpegversion=4,stream-format=adts,rate=48000,channels=1 ! "
+            "aacparse ! avdec_aac ! audioconvert ! audioresample ! "
+            "queue max-size-buffers=12 max-size-bytes=0 max-size-time=250000000 "
+            "leaky=downstream ! "
+            "volume name=mic_volume ! audio_mix. "
+            "appsrc name=playback_source is-live=true do-timestamp=true block=true "
+            "format=time caps=audio/mpeg,mpegversion=4,stream-format=adts,rate=48000,channels=1 ! "
+            "aacparse ! avdec_aac ! audioconvert ! audioresample ! "
+            "queue max-size-buffers=12 max-size-bytes=0 max-size-time=250000000 "
+            "leaky=downstream ! "
+            "volume name=playback_volume ! audio_mix."
+        )
         self.source = self.pipeline.get_by_name("mirror_source")
+        self.audio_sources = {
+            "microphone": self.audio_pipeline.get_by_name("mic_source"),
+            "playback": self.audio_pipeline.get_by_name("playback_source"),
+        }
+        self.audio_volumes = {
+            "microphone": self.audio_pipeline.get_by_name("mic_volume"),
+            "playback": self.audio_pipeline.get_by_name("playback_volume"),
+        }
         sink = self.pipeline.get_by_name("mirror_sink")
         sink.connect("new-sample", self.on_new_sample)
         bus = self.pipeline.get_bus()
         bus.add_signal_watch()
         bus.connect("message::error", self.on_pipeline_error)
+        audio_bus = self.audio_pipeline.get_bus()
+        audio_bus.add_signal_watch()
+        audio_bus.connect("message::error", self.on_audio_pipeline_error)
         self.pipeline.set_state(Gst.State.PLAYING)
+        self.audio_pipeline.set_state(Gst.State.PLAYING)
 
         self.attach_connection(connection)
+        GLib.timeout_add(33, self.display_latest_frame)
         GLib.timeout_add_seconds(20, self.refresh_phone_status)
 
     def attach_connection(self, connection):
@@ -231,11 +293,14 @@ class MirrorViewer(Gtk.Window):
         self.frame_height = 0
         self.frames_in_interval = 0
         self.fps_interval_started = time.monotonic()
+        with self.pending_frame_lock:
+            self.pending_frame = None
         self.last_device_status = 0.0
         self.status.set_text("Reconnected · waiting for phone video…")
         self.device_status.set_text("Phone status…")
         self.video.queue_draw()
         self.send_command("HELLO 1")
+        self.send_command("AUDIO 1")
         self.reader = threading.Thread(
             target=self.read_stream, args=(connection,), daemon=True
         )
@@ -446,6 +511,10 @@ class MirrorViewer(Gtk.Window):
     def on_quality_changed(self, item, bitrate):
         if item.get_active():
             self.send_command(f"QUALITY {bitrate}")
+
+    def on_audio_source_toggled(self, item, track):
+        self.audio_muted[track] = not item.get_active()
+        self.audio_volumes[track].set_property("mute", self.audio_muted[track])
 
     def save_screenshot(self, _button):
         if self.frame_surface is None:
@@ -906,8 +975,19 @@ class MirrorViewer(Gtk.Window):
             return Gst.FlowReturn.ERROR
         pixels = bytearray(mapped.data)
         buffer.unmap(mapped)
-        GLib.idle_add(self.update_frame, pixels, width, height)
+        with self.pending_frame_lock:
+            self.pending_frame = (pixels, width, height)
         return Gst.FlowReturn.OK
+
+    def display_latest_frame(self):
+        if self.closed:
+            return GLib.SOURCE_REMOVE
+        with self.pending_frame_lock:
+            frame = self.pending_frame
+            self.pending_frame = None
+        if frame is not None:
+            self.update_frame(*frame)
+        return GLib.SOURCE_CONTINUE
 
     def update_frame(self, pixels, width, height):
         if self.closed:
@@ -953,6 +1033,23 @@ class MirrorViewer(Gtk.Window):
                         break
                     GLib.idle_add(self.on_phone_status, status_message.decode("utf-8", "replace"))
                     continue
+                if size == AUDIO_PACKET_MARKER:
+                    track_bytes = receive_exact(connection, 4)
+                    size_bytes = receive_exact(connection, 4)
+                    if track_bytes is None or size_bytes is None:
+                        break
+                    track_id = int.from_bytes(track_bytes, "big")
+                    track = AUDIO_TRACKS.get(track_id)
+                    audio_size = int.from_bytes(size_bytes, "big")
+                    if track is None or not 0 < audio_size <= MAX_PACKET_SIZE:
+                        raise ValueError("Invalid phone audio packet.")
+                    audio_packet = receive_exact(connection, audio_size)
+                    if audio_packet is None:
+                        break
+                    buffer = Gst.Buffer.new_allocate(None, audio_size, None)
+                    buffer.fill(0, audio_packet)
+                    self.audio_sources[track].emit("push-buffer", buffer)
+                    continue
                 if size <= 0 or size > MAX_PACKET_SIZE:
                     raise ValueError(f"Invalid video packet size: {size}")
                 packet = receive_exact(connection, size)
@@ -991,6 +1088,11 @@ class MirrorViewer(Gtk.Window):
         print(f"mirror viewer: {error.message}: {debug or ''}")
         self.status.set_text("Video decode error; check GStreamer H.264 support")
 
+    def on_audio_pipeline_error(self, _bus, message):
+        error, debug = message.parse_error()
+        print(f"mirror audio: {error.message}: {debug or ''}")
+        self.status.set_text(f"Phone audio unavailable · {error.message}")
+
     def on_destroy(self, *_args):
         self.closed = True
         self.send_command("DISCONNECT")
@@ -1001,6 +1103,7 @@ class MirrorViewer(Gtk.Window):
         if self.record_process is not None:
             self.stop_recording()
         self.pipeline.set_state(Gst.State.NULL)
+        self.audio_pipeline.set_state(Gst.State.NULL)
         try:
             self.connection.shutdown(2)
         except OSError:

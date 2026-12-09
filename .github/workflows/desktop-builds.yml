@@ -25,7 +25,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: linux-installable
-          path: build/packages/cam-rec-mirror_1.1.3_amd64.deb
+          path: build/packages/cam-rec-mirror_1.1.5_amd64.deb
           if-no-files-found: error
 
   windows-recorder:
@@ -44,7 +44,7 @@ jobs:
           python -m PyInstaller --clean --noconfirm --onefile --windowed --icon packaging/cam-rec-mirror.ico --name CAM_REC record-toggle-win.py
           python -m PyInstaller --noconfirm --onefile --icon packaging/cam-rec-mirror.ico --name record-toggle record-toggle-win.py
           python -m PyInstaller --noconfirm --onefile --icon packaging/cam-rec-mirror.ico --name camrec record-toggle-win.py
-          python -m PyInstaller --noconfirm --onefile --windowed --icon packaging/cam-rec-mirror.ico --collect-all av --collect-all PIL --collect-all psutil --add-data "direct-mirror.apk;." --name CAM_REC-Mirror windows-phone-mirror.py
+          python -m PyInstaller --noconfirm --onefile --windowed --icon packaging/cam-rec-mirror.ico --collect-all av --collect-all PIL --collect-all psutil --collect-all sounddevice --collect-all _sounddevice_data --add-data "direct-mirror.apk;." --name CAM_REC-Mirror windows-phone-mirror.py
           python -m PyInstaller --noconfirm --onefile --windowed --icon packaging/cam-rec-mirror.ico --name CAM_REC-Phone-Controls rec-controls.py
       - name: Bundle Android platform tools and scrcpy
         shell: pwsh
@@ -72,6 +72,8 @@ jobs:
           screen capture and MP4 conversion. Double-click CAM_REC.exe to open
           the desktop app. Run camrec mirror to start the phone receiver or
           camrec controls to open the phone tools from PowerShell.
+          On Android, connect in standby over TCP 28745; screen sharing uses
+          TCP 28743. Allow both ports through the computer firewall.
           The phone mirror supports keyboard input, touch controls, scrolling,
           cutout mode, screenshots, and recording. Phone tools include apps,
           files, settings, ADB, and scrcpy.

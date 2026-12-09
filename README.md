@@ -40,8 +40,10 @@ the checkout; run `bash install.sh` to install the receiver and APK. Rebuild
 the APK with `android/build-apk.sh` only when changing Android app source. Run
 `adb-cam mirror`; it prints the computer IP address, receiver port, a
 one-time six-digit PIN, and an APK download URL. Install **CAM_REC Direct
-Mirror**, enter the printed IP, port, and PIN, then approve Android's screen
-capture prompt. On the same Wi-Fi, use the local IP. For different networks,
+Mirror**, enter the printed IP, port, and PIN, then tap **Connect in standby**.
+The phone remains connected without sharing its display; tap **Start mirroring**
+when you want to share, then approve Android's screen-capture prompt. On the
+same Wi-Fi, use the local IP. For different networks,
 install Tailscale on both devices and sign into the same private tailnet; use
 the computer's printed `100.x` Tailscale IP. Traffic is encrypted by Tailscale,
 which can relay through its DERP network if a direct path is unavailable. The
@@ -49,9 +51,11 @@ computer stays online; no phone hotspot is required. Keep `adb-cam mirror`
 running during the session.
 
 The Android app validates the IPv4 address, port, and six-digit PIN before
-connecting. It locks those fields while a session is active, reports receiver,
-port, and PIN errors, and updates its status when the desktop stops sharing.
-After a failed connection or stop, correct the details and start again.
+connecting. It keeps an authenticated background connection to the computer
+until you tap **Disconnect**; the persistent notification also has a
+Disconnect action. The receiver reports the phone as connected in standby.
+Screen sharing is a separate, explicitly approved action and can be stopped
+without dropping the standby connection. The PIN is not saved by the app.
 
 #### Network and firewall setup
 
@@ -59,8 +63,8 @@ The phone must be able to reach the computer running the mirror receiver.
 On the same LAN, use the computer's LAN address, not a VirtualBox NAT address
 such as `10.0.2.15`. For a VM, configure a bridged or host-only adapter that
 the phone can reach, then use that adapter's IPv4 address. The mirror uses
-inbound TCP port `28743`. TCP port `28744` is optional and serves the companion
-APK for download.
+inbound TCP port `28743`, standby presence uses `28745`, and TCP port `28744`
+is optional and serves the companion APK for download.
 
 On Kali or another Debian-based Linux receiver, inspect the addresses and
 routes with:
@@ -76,6 +80,7 @@ If UFW is active, allow the phone's LAN subnet to reach the receiver. Replace
 ```bash
 sudo ufw status verbose
 sudo ufw allow from 192.168.12.0/23 to any port 28743 proto tcp
+sudo ufw allow from 192.168.12.0/23 to any port 28745 proto tcp
 # Optional: permit downloading the APK from the receiver
 sudo ufw allow from 192.168.12.0/23 to any port 28744 proto tcp
 ```
@@ -85,8 +90,9 @@ With the receiver running, confirm that it is listening and test reachability
 from Kali with:
 
 ```bash
-ss -lntp | grep ':28743'
+ss -lntp | grep -E ':(28743|28745)'
 nc -vz PHONE_REACHABLE_COMPUTER_IP 28743
+nc -vz PHONE_REACHABLE_COMPUTER_IP 28745
 ```
 
 On Windows, run PowerShell as Administrator. Find the LAN interface name with
@@ -99,6 +105,9 @@ Get-NetConnectionProfile | Format-Table InterfaceAlias,NetworkCategory,IPv4Conne
 New-NetFirewallRule -DisplayName "CAM_REC Phone Mirror TCP 28743" `
   -Direction Inbound -Action Allow -Protocol TCP -LocalPort 28743 `
   -RemoteAddress LocalSubnet -InterfaceAlias "Ethernet 3" -Profile Any
+New-NetFirewallRule -DisplayName "CAM_REC Phone Standby TCP 28745" `
+  -Direction Inbound -Action Allow -Protocol TCP -LocalPort 28745 `
+  -RemoteAddress LocalSubnet -InterfaceAlias "Ethernet 3" -Profile Any
 ```
 
 To allow the optional APK download endpoint too:
@@ -110,9 +119,10 @@ New-NetFirewallRule -DisplayName "CAM_REC Phone Mirror APK TCP 28744" `
 ```
 
 Change `Ethernet 3` to the reachable adapter name shown on your computer. Test
-the Windows listener from Kali with `nc -vz WINDOWS_LAN_IP 28743`. If that
-fails, check that the receiver is running, both devices use a reachable
-network, and the firewall rule is enabled on the correct interface.
+the Windows listeners from Kali with `nc -vz WINDOWS_LAN_IP 28743` and
+`nc -vz WINDOWS_LAN_IP 28745`. If either fails, check that the receiver is
+running, both devices use a reachable network, and the firewall rule is
+enabled on the correct interface.
 
 On Linux, if Tailscale is installed but not running, start and sign it in with:
 
@@ -142,13 +152,14 @@ computer address and temporary pairing PIN and accepts reconnects. Stop it with
 Ctrl+C in that terminal. Closing the receiver also prevents the phone from
 reconnecting.
 
-The Android screen-sharing foreground service starts when you tap **Start
-mirroring** and approve Android's screen-capture prompt. It keeps sharing if
-the setup screen is closed or swiped from Recents. Stop it with **Stop
-mirroring** in CAM_REC or **Stop** in Android's persistent screen-sharing
-notification. Stopping the desktop receiver ends the current connection; use
-the Android Stop control as well when you want to end the phone service
-immediately.
+The Android connected-mode foreground service starts when you tap **Connect in
+standby**. It stays connected if the setup screen is closed or swiped from
+Recents, and uses a small amount of battery and network data. Screen capture
+does not start until you separately tap **Start mirroring** and approve
+Android's screen-capture prompt. Stop sharing with **Stop mirroring** or the
+screen-sharing notification; this leaves standby connected. Tap **Disconnect**
+in CAM_REC or its connected-mode notification to end the background connection
+too. Stopping the desktop receiver ends both connections.
 
 Phone navigation and keyboard control use a separate Android Accessibility
 service. Enable or disable **CAM_REC phone controls** in Android **Settings >
@@ -192,7 +203,14 @@ normally on the computer keyboard while the mirror window is focused;
 characters, editing keys, Shift+Enter, and input-method composition go to
 that field. Screenshot, MP4
 recording, low/balanced/high bitrate, and confirmed clipboard copy are also
-available. The **DIRECT MIRROR** badge identifies this connection method;
+available. **Record mirror** saves the mirrored video without requiring ADB;
+the real-time phone audio stream is not currently muxed into that recording.
+Phone microphone and eligible app/media audio can also be streamed
+to the computer's selected audio output; use **Tools > Audio sources** to mute
+each source independently. Android
+requires microphone permission for audio capture. Protected apps and apps that
+opt out of playback capture are not captured, and cellular/VoIP call audio is
+generally restricted by Android. The **DIRECT MIRROR** badge identifies this connection method;
 **ADB tools** opens the ADB-oriented Controls panel for app launch, folder
 browsing, and file transfer. Launching scrcpy from that panel uses scrcpy’s own
 viewer and controls. Zoom with the toolbar buttons or Ctrl+plus/minus; Fit
@@ -204,6 +222,9 @@ viewer, fullscreen, and cutout modes. The viewer reports frame rate,
 resolution, orientation, battery, and whether phone controls are ready. It
 confirms control delivery and explains when controls are disabled or no phone
 text field is focused.
+The mirror can pair and stream over Wi-Fi or Tailscale without ADB. **Tools >
+Phone keys** adds phone Volume up, Volume down, and Lock screen actions;
+Back, Home, and Recents remain in the toolbar.
 For presenting, choose **Tools > Phone cutout overlay** or press F10. The
 borderless, rounded phone display floats above other windows. Click to tap;
 hold briefly, then drag to move the overlay. A quick left-drag or a right-drag
@@ -234,8 +255,11 @@ persistent notification to disconnect deliberately.
 Android force-stop, reboot, explicit
 screen-share revocation, or vendor battery management can end the session;
 Android then requires a new user-approved screen-share session.
-The mirror captures the primary Android display and video only. Audio capture
-and secondary displays are not supported yet.
+The mirror captures the primary Android display. Audio capture is limited to
+the phone microphone and eligible app/media playback; Android may exclude
+protected content, apps that opt out, and cellular/VoIP call audio. Audio is
+played through the computer's selected output device, including a connected
+Bluetooth headset.
 
 For ADB-based camera selection and file transfer over the tailnet, pair Android
 Wireless debugging first, then run `adb-cam connect PHONE_TAILNET_IP:PORT`.
@@ -283,7 +307,7 @@ private if its source must remain private.
 On Debian/Ubuntu, install the Linux desktop suite `.deb`:
 
 ```bash
-sudo apt install ./cam-rec-mirror_1.1.3_amd64.deb
+sudo apt install ./cam-rec-mirror_1.1.5_amd64.deb
 ```
 
 This package includes both the Linux screen recorder and the phone mirror.
@@ -303,9 +327,10 @@ Open a new PowerShell window and run `camrec mirror` to start the receiver, or
 `camrec controls` to open the ADB tools. The installer includes ADB and
 scrcpy; authorize the phone before using ADB-based actions. The **CAM_REC Phone
 Mirror** window displays all detected IPv4 addresses, the mirror port
-(`28743`), and the current pairing PIN. On computers with multiple adapters,
-choose an APK download URL whose IP is reachable from the phone, and enter that
-same reachable address; for VirtualBox, do not use the NAT-only address.
+(`28743`), standby port (`28745`), and the current pairing PIN. On computers
+with multiple adapters, choose an APK download URL whose IP is reachable from
+the phone, and enter that same reachable address; for VirtualBox, do not use
+the NAT-only address.
 
 The desktop installers package executables rather than readable `.py` files,
 but compiled Python can still be inspected or decompiled. This is not a

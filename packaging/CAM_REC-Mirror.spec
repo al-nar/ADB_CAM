@@ -20,6 +20,12 @@ a = Analysis(
                 "app",
                 "coreelements",
                 "libav",
+                "audioconvert",
+                "audioresample",
+                "audiomixer",
+                "audioparsers",
+                "autodetect",
+                "volume",
                 "videoconvertscale",
                 "videoparsersbad",
             ]

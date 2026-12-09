@@ -1,11 +1,13 @@
 package org.camrec.directmirror;
 
 import android.accessibilityservice.AccessibilityServiceInfo;
+import android.Manifest;
 import android.app.Activity;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -28,6 +30,7 @@ import android.widget.TextView;
 
 public final class MainActivity extends Activity {
     private static final int REQUEST_CAPTURE = 4101;
+    private static final int REQUEST_AUDIO_PERMISSION = 4102;
     private static final int BACKGROUND = Color.rgb(11, 17, 24);
     private static final int CARD = Color.rgb(18, 29, 39);
     private static final int FIELD = Color.rgb(10, 17, 23);
@@ -45,8 +48,11 @@ public final class MainActivity extends Activity {
     private TextView controlsStatus;
     private TextView sessionStatus;
     private Button enableControls;
+    private Button connectButton;
+    private Button disconnectButton;
     private Button startButton;
     private Button stopButton;
+    private TextView presenceStatus;
     private CheckBox keepAwake;
     private boolean capturePending;
     private String pendingHost;
@@ -118,6 +124,26 @@ public final class MainActivity extends Activity {
         pinInput.setFilters(new android.text.InputFilter[]{
                 new android.text.InputFilter.LengthFilter(6)
         });
+        LinearLayout presenceActions = new LinearLayout(this);
+        presenceActions.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams presenceActionsParams = matchWrap();
+        presenceActionsParams.topMargin = dp(12);
+        connectionCard.addView(presenceActions, presenceActionsParams);
+        connectButton = makeButton("Connect in standby", ACCENT, Color.rgb(7, 29, 32));
+        presenceActions.addView(connectButton, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+        ));
+        disconnectButton = makeButton("Disconnect", Color.rgb(37, 49, 58), TEXT);
+        LinearLayout.LayoutParams disconnectParams = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+        );
+        disconnectParams.leftMargin = dp(8);
+        presenceActions.addView(disconnectButton, disconnectParams);
+        connectButton.setOnClickListener(view -> connectInStandby());
+        disconnectButton.setOnClickListener(view -> disconnectFromComputer());
+        presenceStatus = text(PhonePresenceService.getStatus(), 12, MUTED, false);
+        presenceStatus.setPadding(0, dp(10), 0, 0);
+        connectionCard.addView(presenceStatus, matchWrap());
 
         LinearLayout controlsCard = addCard(content, "02  ·  PHONE CONTROLS",
                 "Allow taps, swipes, navigation, and typing from your PC.");
@@ -130,7 +156,7 @@ public final class MainActivity extends Activity {
         controlsCard.addView(enableControls, matchWrap());
 
         LinearLayout sessionCard = addCard(content, "03  ·  SCREEN SHARING",
-                "Approve screen sharing each time you connect.");
+                "Connect first, then approve screen sharing only when you want to mirror.");
         keepAwake = new CheckBox(this);
         keepAwake.setText("Keep screen awake");
         keepAwake.setTextColor(TEXT);
@@ -143,7 +169,10 @@ public final class MainActivity extends Activity {
         keepAwake.setOnCheckedChangeListener((button, checked) ->
                 saved.edit().putBoolean("keep_awake", checked).apply());
         sessionCard.addView(keepAwake, matchWrap());
-        TextView batteryNote = text("Uses more battery.", 12, MUTED, false);
+        TextView batteryNote = text(
+                "Standby keeps a small background connection active. Screen sharing uses more battery.",
+                12, MUTED, false
+        );
         batteryNote.setPadding(dp(34), 0, 0, dp(14));
         sessionCard.addView(batteryNote, matchWrap());
 
@@ -314,6 +343,7 @@ public final class MainActivity extends Activity {
     }
 
     private void refreshSessionState() {
+        refreshPresenceState();
         String state = MirrorService.getSessionState();
         String message = MirrorService.getSessionMessage();
         boolean sessionStatusChanged = !state.equals(displayedSessionState)
@@ -321,7 +351,7 @@ public final class MainActivity extends Activity {
         displayedSessionState = state;
         displayedSessionMessage = message;
         boolean active = MirrorService.isSessionActive();
-        boolean fieldsLocked = active || capturePending;
+        boolean fieldsLocked = active || capturePending || PhonePresenceService.isRunning();
         hostInput.setEnabled(!fieldsLocked);
         portInput.setEnabled(!fieldsLocked);
         pinInput.setEnabled(!fieldsLocked);
@@ -330,13 +360,14 @@ public final class MainActivity extends Activity {
         portInput.setAlpha(fieldAlpha);
         pinInput.setAlpha(fieldAlpha);
 
-        startButton.setEnabled(!fieldsLocked);
-        startButton.setAlpha(fieldsLocked ? 0.55f : 1f);
+        boolean canStart = !active && !capturePending && PhonePresenceService.isConnected();
+        startButton.setEnabled(canStart);
+        startButton.setAlpha(canStart ? 1f : 0.55f);
         boolean stopping = MirrorService.STATE_STOPPING.equals(state);
         stopButton.setEnabled(active && !stopping);
         stopButton.setAlpha(active && !stopping ? 1f : 0.55f);
         if (capturePending) {
-            sessionStatus.setText("Waiting for screen-sharing approval…");
+            sessionStatus.setText("Waiting for audio/screen-sharing approval…");
             sessionStatus.setTextColor(WARNING);
         } else if (MirrorService.STATE_CONNECTED.equals(state)) {
             sessionStatus.setText("Connected · sharing live.");
@@ -355,6 +386,7 @@ public final class MainActivity extends Activity {
             sessionStatus.setText("Not sharing");
             sessionStatus.setTextColor(MUTED);
         }
+
         if (!sessionStatusChanged) {
             return;
         }
@@ -370,6 +402,19 @@ public final class MainActivity extends Activity {
         } else if (MirrorService.STATE_STOPPED.equals(state)) {
             setStatus(message, true);
         }
+    }
+
+    private void refreshPresenceState() {
+        boolean connected = PhonePresenceService.isConnected();
+        String message = PhonePresenceService.getStatus();
+        presenceStatus.setText(message);
+        presenceStatus.setTextColor(connected ? ACCENT : MUTED);
+        connectButton.setEnabled(!PhonePresenceService.isRunning()
+                && !MirrorService.isSessionActive());
+        connectButton.setAlpha(connectButton.isEnabled() ? 1f : 0.55f);
+        disconnectButton.setEnabled(PhonePresenceService.isRunning()
+                || MirrorService.isSessionActive());
+        disconnectButton.setAlpha(disconnectButton.isEnabled() ? 1f : 0.55f);
     }
 
     private boolean isPhoneControlsEnabled() {
@@ -395,18 +440,80 @@ public final class MainActivity extends Activity {
                 .setTitle("Connect and control your phone")
                 .setMessage(
                         "1. Run adb-cam mirror on your computer.\n\n"
-                        + "2. Enter its IP, port, and temporary PIN. The PIN isn't saved.\n\n"
-                        + "3. Tap Start and approve screen sharing.\n\n"
+                        + "2. Enter its IP, port, and temporary PIN. Tap Connect in standby; "
+                        + "the PIN isn't saved.\n\n"
+                        + "3. Tap Start mirroring only when wanted and approve screen sharing. "
+                        + "Declining audio permission only disables phone audio.\n\n"
                         + "4. Enable CAM_REC phone controls in Accessibility for taps, navigation, "
                         + "and typing.\n\n"
-                        + "Stop here or from the notification. Keep the receiver running to reconnect. "
-                        + "Force-stop, reboot, or revoked screen access ends sharing."
+                        + "Stop sharing without disconnecting, or use Disconnect to end standby too. "
+                        + "The background connection uses a small amount of battery and network data."
                 )
                 .setPositiveButton("Got it", null)
                 .show();
     }
 
     private void requestScreenCapture() {
+        if (!PhonePresenceService.isConnected()) {
+            setStatus("Connect to the computer in standby before starting screen sharing.", false);
+            return;
+        }
+        ConnectionSettings settings = readConnectionSettings();
+        if (settings == null) {
+            return;
+        }
+        getPreferences(MODE_PRIVATE).edit()
+                .putString("host", settings.host)
+                .putString("port", Integer.toString(settings.port))
+                .apply();
+
+        pendingHost = settings.host;
+        pendingPort = settings.port;
+        pendingPin = settings.pin;
+        capturePending = true;
+        refreshSessionState();
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED) {
+            setStatus("Allow microphone access to stream phone microphone and app audio.", true);
+            requestPermissions(
+                    new String[]{Manifest.permission.RECORD_AUDIO},
+                    REQUEST_AUDIO_PERMISSION
+            );
+            return;
+        }
+        requestScreenCaptureApproval();
+    }
+
+    private void connectInStandby() {
+        ConnectionSettings settings = readConnectionSettings();
+        if (settings == null) {
+            return;
+        }
+        getPreferences(MODE_PRIVATE).edit()
+                .putString("host", settings.host)
+                .putString("port", Integer.toString(settings.port))
+                .apply();
+        try {
+            PhonePresenceService.start(
+                    this, settings.host, PhonePresenceService.PORT, settings.pin
+            );
+            refreshSessionState();
+            setStatus("Connecting in standby. You can start screen sharing separately.", true);
+        } catch (RuntimeException error) {
+            setStatus("Could not connect in standby: " + error.getMessage(), false);
+        }
+    }
+
+    private void disconnectFromComputer() {
+        if (MirrorService.isSessionActive()) {
+            MirrorService.requestStop(this);
+        }
+        PhonePresenceService.disconnect(this);
+        refreshSessionState();
+        setStatus("Disconnecting from the computer.", true);
+    }
+
+    private ConnectionSettings readConnectionSettings() {
         String host = hostInput.getText().toString().trim();
         String pin = pinInput.getText().toString().trim();
         String portText = portInput.getText().toString().trim();
@@ -416,12 +523,12 @@ public final class MainActivity extends Activity {
         if (!isValidIpv4Address(host)) {
             hostInput.setError("Enter a valid IPv4 address");
             setStatus("The computer address must be a valid IPv4 address.", false);
-            return;
+            return null;
         }
         if (!portText.matches("[0-9]{1,5}")) {
             portInput.setError("Enter a port from 1 to 65535");
             setStatus("The port must be a number from 1 to 65535.", false);
-            return;
+            return null;
         }
         int port;
         try {
@@ -429,28 +536,34 @@ public final class MainActivity extends Activity {
         } catch (NumberFormatException error) {
             portInput.setError("Enter a port from 1 to 65535");
             setStatus("The port must be a number from 1 to 65535.", false);
-            return;
+            return null;
         }
         if (port < 1 || port > 65535) {
             portInput.setError("Port must be from 1 to 65535");
             setStatus("The port must be a number from 1 to 65535.", false);
-            return;
+            return null;
         }
         if (!pin.matches("[0-9]{6}")) {
             pinInput.setError("Enter the six-digit PIN");
             setStatus("The pairing PIN must contain exactly six digits.", false);
-            return;
+            return null;
         }
-        getPreferences(MODE_PRIVATE).edit()
-                .putString("host", host)
-                .putString("port", portText)
-                .apply();
+        return new ConnectionSettings(host, port, pin);
+    }
 
-        pendingHost = host;
-        pendingPort = port;
-        pendingPin = pin;
-        capturePending = true;
-        refreshSessionState();
+    private static final class ConnectionSettings {
+        final String host;
+        final int port;
+        final String pin;
+
+        ConnectionSettings(String host, int port, String pin) {
+            this.host = host;
+            this.port = port;
+            this.pin = pin;
+        }
+    }
+
+    private void requestScreenCaptureApproval() {
         setStatus("Approve screen sharing to connect.", true);
         try {
             MediaProjectionManager manager =
@@ -465,6 +578,26 @@ public final class MainActivity extends Activity {
             refreshSessionState();
             setStatus("Could not request screen sharing: " + error.getMessage(), false);
         }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(
+            int requestCode, String[] permissions, int[] grantResults
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != REQUEST_AUDIO_PERMISSION || !capturePending) {
+            return;
+        }
+        if (grantResults.length == 0
+                || grantResults[0] != PackageManager.PERMISSION_GRANTED) {
+            setStatus(
+                    "Microphone permission was denied. Screen sharing will start without phone audio.",
+                    false
+            );
+            requestScreenCaptureApproval();
+            return;
+        }
+        requestScreenCaptureApproval();
     }
 
     private void stopMirroring() {
