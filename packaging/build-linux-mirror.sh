@@ -49,5 +49,5 @@ install -m 644 "$ROOT_DIR/cam-rec-mirror.svg" "$OUTPUT_DIR/cam-rec-mirror.svg"
     tar -czf CAM_REC-Linux-Phone-Mirror-x86_64.tar.gz \
         CAM_REC-Mirror CAM_REC-Mirror-Linux-README.txt install.sh cam-rec-mirror.svg
 )
-CAM_REC_DESKTOP_VERSION=1.1.7 "$ROOT_DIR/packaging/build-linux-deb.sh"
+CAM_REC_DESKTOP_VERSION=1.1.12 "$ROOT_DIR/packaging/build-linux-deb.sh"
 printf 'Created %s/CAM_REC-Linux-Phone-Mirror-x86_64.tar.gz\n' "$OUTPUT_DIR"

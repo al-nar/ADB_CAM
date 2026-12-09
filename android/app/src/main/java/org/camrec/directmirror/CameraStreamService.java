@@ -38,8 +38,12 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class CameraStreamService extends Service {
     private static final String CHANNEL_ID = "phone_camera_stream";
     private static final int NOTIFICATION_ID = 4104;
+    private static final int STREAM_WIDTH = 1280;
+    private static final int STREAM_HEIGHT = 720;
+    private static final int SOCKET_BUFFER_SIZE = 128 * 1024;
     private static final String ACTION_START = "org.camrec.directmirror.CAMERA_START";
     private static final String ACTION_STOP = "org.camrec.directmirror.CAMERA_STOP";
+    private static volatile CameraStreamService currentService;
 
     static void start(Service context, String host, int port, String token) {
         Intent intent = new Intent(context, CameraStreamService.class)
@@ -58,11 +62,19 @@ public final class CameraStreamService extends Service {
     private ImageReader imageReader;
     private Socket socket;
     private DataOutputStream output;
+    private final Object frameLock = new Object();
+    private byte[] pendingFrame;
+    private Thread frameWriterThread;
     private String requestToken = "0";
+    private CameraManager cameraManager;
     private Range<Integer> frameRateRange;
+    private Size activeSize;
+    private String requestedFacing = "back";
+    private String activeFacing = "back";
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        currentService = this;
         if (intent != null && ACTION_STOP.equals(intent.getAction())) {
             stopSelf();
             return START_NOT_STICKY;
@@ -131,6 +143,7 @@ public final class CameraStreamService extends Service {
         try {
             socket = new Socket();
             socket.connect(new InetSocketAddress(host, port), 10000);
+            socket.setSendBufferSize(SOCKET_BUFFER_SIZE);
             socket.setTcpNoDelay(true);
             socket.setSoTimeout(10000);
             DataOutputStream stream = new DataOutputStream(socket.getOutputStream());
@@ -151,6 +164,9 @@ public final class CameraStreamService extends Service {
             }
             socket.setSoTimeout(0);
             output = stream;
+            frameWriterThread = new Thread(this::writePendingFrames, "camrec-camera-writer");
+            frameWriterThread.setDaemon(true);
+            frameWriterThread.start();
             openCamera();
         } catch (IOException | CameraAccessException | SecurityException error) {
             reportCameraStatus("ERROR " + error.getMessage());
@@ -159,15 +175,24 @@ public final class CameraStreamService extends Service {
     }
 
     private void openCamera() throws CameraAccessException {
-        CameraManager manager = getSystemService(CameraManager.class);
-        if (manager == null) {
+        cameraManager = getSystemService(CameraManager.class);
+        if (cameraManager == null) {
             throw new CameraAccessException(CameraAccessException.CAMERA_ERROR,
                     "Camera service is unavailable.");
         }
         String selectedCamera = null;
         Size selectedSize = null;
-        for (String id : manager.getCameraIdList()) {
-            CameraCharacteristics characteristics = manager.getCameraCharacteristics(id);
+        for (String id : cameraManager.getCameraIdList()) {
+            CameraCharacteristics characteristics = cameraManager.getCameraCharacteristics(id);
+            Integer lensFacing = characteristics.get(CameraCharacteristics.LENS_FACING);
+            boolean matchesFacing = "front".equals(requestedFacing)
+                    ? lensFacing != null
+                            && lensFacing == CameraCharacteristics.LENS_FACING_FRONT
+                    : lensFacing != null
+                            && lensFacing == CameraCharacteristics.LENS_FACING_BACK;
+            if (!matchesFacing) {
+                continue;
+            }
             StreamConfigurationMap map =
                     characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
             if (map == null) {
@@ -181,30 +206,34 @@ public final class CameraStreamService extends Service {
             Range<Integer>[] ranges =
                     characteristics.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
             frameRateRange = ranges == null ? null : Arrays.stream(ranges)
-                    .filter(range -> range.getLower() <= 15 && range.getUpper() >= 15)
+                    .filter(range -> range.getLower() <= 30 && range.getUpper() >= 30)
                     .min(Comparator.comparingInt(range -> range.getUpper()))
-                    .orElse(null);
+                    .orElseGet(() -> Arrays.stream(ranges)
+                            .filter(range -> range.getLower() <= 15 && range.getUpper() >= 15)
+                            .min(Comparator.comparingInt(range -> range.getUpper()))
+                            .orElse(null));
             selectedSize = Arrays.stream(sizes)
-                    .filter(size -> size.getWidth() <= 1280 && size.getHeight() <= 720)
+                    .filter(size -> size.getWidth() <= STREAM_WIDTH
+                            && size.getHeight() <= STREAM_HEIGHT)
                     .max(Comparator.comparingLong(size ->
                             (long) size.getWidth() * size.getHeight()))
                     .orElseGet(() -> Arrays.stream(sizes).min(Comparator.comparingLong(size ->
-                            Math.abs((long) size.getWidth() * size.getHeight() - 1280L * 720L)))
+                            Math.abs((long) size.getWidth() * size.getHeight()
+                                    - (long) STREAM_WIDTH * STREAM_HEIGHT)))
                             .orElse(sizes[0]));
-            if (characteristics.get(CameraCharacteristics.LENS_FACING)
-                    == CameraCharacteristics.LENS_FACING_BACK) {
-                break;
-            }
+            break;
         }
         if (selectedCamera == null || selectedSize == null) {
             throw new CameraAccessException(CameraAccessException.CAMERA_ERROR,
-                    "No usable phone camera was found.");
+                    "No usable " + requestedFacing + " phone camera was found.");
         }
+        activeFacing = requestedFacing;
+        activeSize = selectedSize;
         imageReader = ImageReader.newInstance(
                 selectedSize.getWidth(), selectedSize.getHeight(), ImageFormat.JPEG, 2
         );
         imageReader.setOnImageAvailableListener(this::sendLatestImage, cameraHandler);
-        manager.openCamera(selectedCamera, new CameraDevice.StateCallback() {
+        cameraManager.openCamera(selectedCamera, new CameraDevice.StateCallback() {
             @Override
             public void onOpened(CameraDevice device) {
                 if (!streaming.get()) {
@@ -232,6 +261,7 @@ public final class CameraStreamService extends Service {
 
     private void createCaptureSession() {
         try {
+            Size streamSize = activeSize;
             Surface surface = imageReader.getSurface();
             camera.createCaptureSession(
                     java.util.Collections.singletonList(surface),
@@ -248,18 +278,22 @@ public final class CameraStreamService extends Service {
                                         camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
                                 request.addTarget(surface);
                                 request.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO);
-                                request.set(CaptureRequest.JPEG_QUALITY, (byte) 75);
+                                request.set(CaptureRequest.JPEG_QUALITY, (byte) 70);
                                 if (frameRateRange != null) {
                                     request.set(
                                             CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
                                             frameRateRange
                                     );
                                 }
+
                                 session.setRepeatingRequest(
                                         request.build(), null, cameraHandler
                                 );
-                                reportCameraStatus("READY");
-                                updateNotification("Streaming phone camera to CAM_REC");
+                                reportCameraStatus("READY " + streamSize.getWidth()
+                                        + "x" + streamSize.getHeight());
+                                updateNotification("Streaming "
+                                        + streamSize.getWidth() + "x"
+                                        + streamSize.getHeight() + " to CAM_REC");
                             } catch (CameraAccessException error) {
                                 reportCameraStatus("ERROR " + error.getMessage());
                                 stopSelf();
@@ -280,37 +314,45 @@ public final class CameraStreamService extends Service {
         }
     }
 
-    private void sendLatestImage(ImageReader reader) {
-        try (Image image = reader.acquireLatestImage()) {
-            if (image == null || output == null || !streaming.get()) {
-                return;
-            }
-            ByteBuffer buffer = image.getPlanes()[0].getBuffer();
-            int length = buffer.remaining();
-            if (length <= 0 || length > 8 * 1024 * 1024) {
-                return;
-            }
-            byte[] jpeg = new byte[length];
-            buffer.get(jpeg);
-            synchronized (output) {
-                output.writeInt(length);
-                output.write(jpeg);
-                output.flush();
-            }
-        } catch (IOException error) {
-            reportCameraStatus("ERROR stream disconnected");
-            stopSelf();
+    static void requestFacingToggle() {
+        CameraStreamService service = currentService;
+        if (service == null) {
+            PhonePresenceService.sendCameraStatus("Camera is not currently streaming.");
+            return;
         }
+        service.toggleFacing();
     }
 
-    private void updateNotification(String message) {
-        NotificationManager manager = getSystemService(NotificationManager.class);
-        manager.notify(NOTIFICATION_ID, buildNotification(message));
+    private void toggleFacing() {
+        Handler handler = cameraHandler;
+        if (handler == null || !streaming.get()) {
+            PhonePresenceService.sendCameraStatus("Camera is not currently streaming.");
+            return;
+        }
+        handler.post(() -> {
+            String previousFacing = activeFacing;
+            requestedFacing = "front".equals(activeFacing) ? "back" : "front";
+            closeCameraResources();
+            try {
+                openCamera();
+            } catch (CameraAccessException | SecurityException error) {
+                requestedFacing = previousFacing;
+                reportCameraStatus("ERROR could not switch camera: " + error.getMessage());
+                try {
+                    openCamera();
+                } catch (CameraAccessException | SecurityException restoreError) {
+                    reportCameraStatus("ERROR camera switch failed: "
+                            + restoreError.getMessage());
+                    stopSelf();
+                }
+            }
+        });
     }
 
-    @Override
-    public void onDestroy() {
-        streaming.set(false);
+    private void closeCameraResources() {
+        synchronized (frameLock) {
+            pendingFrame = null;
+        }
         if (captureSession != null) {
             captureSession.close();
             captureSession = null;
@@ -323,12 +365,88 @@ public final class CameraStreamService extends Service {
             imageReader.close();
             imageReader = null;
         }
+        activeSize = null;
+    }
+
+    private void sendLatestImage(ImageReader reader) {
+        try (Image image = reader.acquireLatestImage()) {
+            if (image == null || output == null || !streaming.get()) {
+                return;
+            }
+            ByteBuffer buffer = image.getPlanes()[0].getBuffer();
+            int length = buffer.remaining();
+            if (length <= 0 || length > 8 * 1024 * 1024) {
+                return;
+            }
+            byte[] jpeg = new byte[length];
+            buffer.get(jpeg);
+            synchronized (frameLock) {
+                pendingFrame = jpeg;
+                frameLock.notifyAll();
+            }
+        }
+    }
+
+    private void writePendingFrames() {
+        while (streaming.get()) {
+            byte[] frame;
+            synchronized (frameLock) {
+                while (streaming.get() && pendingFrame == null) {
+                    try {
+                        frameLock.wait();
+                    } catch (InterruptedException error) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                }
+                if (!streaming.get()) {
+                    return;
+                }
+                frame = pendingFrame;
+                pendingFrame = null;
+            }
+            try {
+                DataOutputStream stream = output;
+                if (stream == null) {
+                    return;
+                }
+                synchronized (stream) {
+                    stream.writeInt(frame.length);
+                    stream.write(frame);
+                    stream.flush();
+                }
+            } catch (IOException error) {
+                if (streaming.get()) {
+                    reportCameraStatus("ERROR stream disconnected");
+                    stopSelf();
+                }
+                return;
+            }
+        }
+    }
+
+    private void updateNotification(String message) {
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        manager.notify(NOTIFICATION_ID, buildNotification(message));
+    }
+
+    @Override
+    public void onDestroy() {
+        streaming.set(false);
+        synchronized (frameLock) {
+            pendingFrame = null;
+            frameLock.notifyAll();
+        }
+        closeCameraResources();
         if (socket != null) {
             try {
                 socket.close();
             } catch (IOException ignored) {
                 // Closing the stream is best effort during service teardown.
             }
+        }
+        if (currentService == this) {
+            currentService = null;
         }
         if (cameraThread != null) {
             cameraThread.quitSafely();

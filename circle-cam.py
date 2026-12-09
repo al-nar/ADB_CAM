@@ -245,7 +245,7 @@ class CircleCam(Gtk.Window):
                 cr.scale(scale, scale)
                 cr.translate(-w / 2, -h / 2)
                 cr.set_source_surface(surf, 0, 0)
-                cr.get_source().set_filter(cairo.FILTER_BILINEAR)
+                cr.get_source().set_filter(cairo.FILTER_BEST)
                 cr.paint()
             return False
 

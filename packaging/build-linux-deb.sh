@@ -5,7 +5,7 @@ ROOT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 APP_DIR="$ROOT_DIR/build/share/CAM_REC-Mirror"
 PACKAGE_ROOT="$ROOT_DIR/build/deb-root"
 PACKAGE_DIR="$ROOT_DIR/build/packages"
-VERSION=${CAM_REC_DESKTOP_VERSION:-1.1.7}
+VERSION=${CAM_REC_DESKTOP_VERSION:-1.1.12}
 
 if [[ ! -x "$APP_DIR/CAM_REC-Mirror" ]]; then
     printf 'Build the Linux mirror bundle before creating its installer.\n' >&2
@@ -30,6 +30,7 @@ recorder_files=(
     phone-camera-bridge.py
     mirror-viewer.py
     mirror_viewer.py
+    phone-file-manager.py
     phone-mirror.py
     rec-bar.py
     rec-controls.py
@@ -92,6 +93,17 @@ Type=Application
 Categories=AudioVideo;Recorder;
 EOF
 
+cat > "$PACKAGE_ROOT/usr/share/applications/cam-rec-phone-files.desktop" <<'EOF'
+[Desktop Entry]
+Name=CAM_REC Phone Files
+Comment=Browse and transfer files on a connected Android phone
+Exec=/usr/bin/adb-cam files
+Icon=system-file-manager
+Terminal=false
+Type=Application
+Categories=Utility;FileManager;
+EOF
+
 install -m 755 "$ROOT_DIR/packaging/cam-rec-mirror-postinst" \
     "$PACKAGE_ROOT/DEBIAN/postinst"
 install -m 755 "$ROOT_DIR/packaging/cam-rec-mirror-postrm" \
@@ -115,6 +127,13 @@ For phone-camera streaming without ADB, grant Camera permission and enable
 desktop camera requests in the Android app before connecting in standby.
 Allow inbound TCP port 28746. Android shows its camera indicator and a
 persistent stop notification while the camera is streaming.
+
+For phone file browsing and transfers, first choose a shared-storage folder in
+the Android CAM_REC app, then connect the phone in standby. Launch
+**CAM_REC Phone Files** or run `adb-cam files`. Allow inbound TCP ports 28745
+and 28747 through the computer firewall. Android's folder picker grants access
+only to the selected shared folder; private app data and protected system files
+are not accessible.
 
 The recorder writes videos under ~/Videos by default.
 EOF

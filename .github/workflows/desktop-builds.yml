@@ -25,7 +25,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: linux-installable
-          path: build/packages/cam-rec-mirror_1.1.7_amd64.deb
+          path: build/packages/cam-rec-mirror_1.1.12_amd64.deb
           if-no-files-found: error
 
   windows-recorder:
@@ -70,7 +70,10 @@ jobs:
           the desktop app. Run camrec mirror to start the phone receiver or
           camrec controls to open the phone tools from PowerShell.
           On Android, connect in standby over TCP 28745; screen sharing uses
-          TCP 28743. Allow both ports through the computer firewall.
+          TCP 28743. The installer can add a Windows Firewall rule for TCP
+          ports 28743, 28745, and 28747, restricted to the local subnet and
+          Tailscale addresses. The Windows receiver does not yet provide file
+          transfers on port 28747.
           The phone mirror supports keyboard input, touch controls, scrolling,
           cutout mode, screenshots, and recording. Phone tools include apps,
           files, settings, ADB, and scrcpy.

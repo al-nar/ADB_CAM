@@ -50,6 +50,15 @@ which can relay through its DERP network if a direct path is unavailable. The
 computer stays online; no phone hotspot is required. Keep `adb-cam mirror`
 running during the session.
 
+On Linux, to browse and transfer shared phone files without ADB, tap **Choose
+shared files folder** in the Android app and select a folder, then connect in
+standby. Open **CAM_REC Phone Files** or run `adb-cam files`. The file browser
+supports listing, download/upload, rename, delete, new folders, copy, and move.
+Allow inbound TCP ports `28745` and `28747` from the phone; port `28747` is used
+for file data. Android grants access only to the selected folder and its
+contents. Android private app data and protected system files are not
+accessible.
+
 The Android app validates the IPv4 address, port, and six-digit PIN before
 connecting. It keeps an authenticated background connection to the computer
 until you tap **Disconnect**; the persistent notification also has a
@@ -67,6 +76,12 @@ phone opens a back camera stream only after the desktop requests it. Android
 shows its camera privacy indicator and a persistent **Stop camera**
 notification while streaming. The desktop receiver requires inbound TCP
 `28746` for that stream. Stopping the recording also stops camera streaming.
+The recorder shows the device chooser on each start, even when only one phone
+is connected. Set `AUTO_SELECT_SINGLE=1` to skip the chooser in that case.
+The phone sends the largest supported camera preview up to 1280x720. Fullscreen
+uses high-quality scaling, but scaling cannot restore detail that the phone
+camera did not capture. Streaming keeps only the newest waiting frame and
+bounds network buffering to reduce lag when the connection slows.
 
 #### Network and firewall setup
 
@@ -75,7 +90,8 @@ On the same LAN, use the computer's LAN address, not a VirtualBox NAT address
 such as `10.0.2.15`. For a VM, configure a bridged or host-only adapter that
 the phone can reach, then use that adapter's IPv4 address. The mirror uses
 inbound TCP port `28743`, standby presence uses `28745`, the optional camera
-stream uses `28746`, and TCP port `28744` serves the companion APK for download.
+stream uses `28746`, shared-file transfers use `28747`, and TCP port `28744`
+serves the companion APK for download.
 
 On Kali or another Debian-based Linux receiver, inspect the addresses and
 routes with:
@@ -93,6 +109,7 @@ sudo ufw status verbose
 sudo ufw allow from 192.168.12.0/23 to any port 28743 proto tcp
 sudo ufw allow from 192.168.12.0/23 to any port 28745 proto tcp
 sudo ufw allow from 192.168.12.0/23 to any port 28746 proto tcp
+sudo ufw allow from 192.168.12.0/23 to any port 28747 proto tcp
 # Optional: permit downloading the APK from the receiver
 sudo ufw allow from 192.168.12.0/23 to any port 28744 proto tcp
 ```
@@ -102,13 +119,14 @@ With the receiver running, confirm that it is listening and test reachability
 from Kali with:
 
 ```bash
-ss -lntp | grep -E ':(28743|28745)'
+ss -lntp | grep -E ':(28743|28745|28747)'
 nc -vz PHONE_REACHABLE_COMPUTER_IP 28743
 nc -vz PHONE_REACHABLE_COMPUTER_IP 28745
 ```
 
 Port `28746` is opened by the Linux recorder only while a CAM_REC phone camera
 stream is active; it will not appear in the listener check above beforehand.
+Port `28747` is used by the mirror receiver for phone file transfers.
 
 On Windows, run PowerShell as Administrator. Find the LAN interface name with
 `Get-NetConnectionProfile`, then allow the mirror port only from the local
@@ -322,7 +340,7 @@ private if its source must remain private.
 On Debian/Ubuntu, install the Linux desktop suite `.deb`:
 
 ```bash
-sudo apt install ./cam-rec-mirror_1.1.7_amd64.deb
+sudo apt install ./cam-rec-mirror_1.1.12_amd64.deb
 ```
 
 This package includes both the Linux screen recorder and the phone mirror.
@@ -346,6 +364,12 @@ Mirror** window displays all detected IPv4 addresses, the mirror port
 with multiple adapters, choose an APK download URL whose IP is reachable from
 the phone, and enter that same reachable address; for VirtualBox, do not use
 the NAT-only address.
+
+The installer selects a Windows Firewall task by default; accept its UAC
+prompt to allow inbound TCP ports `28743`, `28745`, and `28747` from the local
+subnet and Tailscale range. Uncheck the task to skip the rule. The installer
+removes its rule when CAM_REC is uninstalled. The current Windows receiver
+does not yet provide the shared-file transfer service on port `28747`.
 
 The desktop installers package executables rather than readable `.py` files,
 but compiled Python can still be inspected or decompiled. This is not a

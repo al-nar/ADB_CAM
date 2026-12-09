@@ -54,6 +54,12 @@ if [[ -f "$desktop_file" ]] && grep -Fqx "Exec=$BIN_DIR/record-toggle start" "$d
 elif [[ -e "$desktop_file" ]]; then
     printf 'Leaving modified desktop entry in place: %s\n' "$desktop_file" >&2
 fi
+phone_files_desktop="$APPLICATIONS_DIR/cam-rec-phone-files.desktop"
+if [[ -f "$phone_files_desktop" ]] && grep -Fqx "Exec=$BIN_DIR/adb-cam files" "$phone_files_desktop"; then
+    rm -- "$phone_files_desktop"
+elif [[ -e "$phone_files_desktop" ]]; then
+    printf 'Leaving modified desktop entry in place: %s\n' "$phone_files_desktop" >&2
+fi
 
 for file in \
     record-toggle.sh \
@@ -66,6 +72,7 @@ for file in \
     rec-dialog.py \
     circle-cam.py \
     phone-camera-bridge.py \
+    phone-file-manager.py \
     phone-mirror.py \
     mirror-viewer.py \
     direct-mirror.apk \

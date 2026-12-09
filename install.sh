@@ -64,6 +64,7 @@ files=(
     rec-dialog.py
     circle-cam.py
     phone-camera-bridge.py
+    phone-file-manager.py
     phone-mirror.py
     mirror-viewer.py
     mirror_viewer.py
@@ -136,6 +137,17 @@ Name=Show Controls
 Exec=$DATA_DIR/rec-controls.py
 EOF
 chmod 755 "$APPLICATIONS_DIR/cam-rec.desktop"
+cat > "$APPLICATIONS_DIR/cam-rec-phone-files.desktop" <<EOF
+[Desktop Entry]
+Name=CAM_REC Phone Files
+Comment=Browse and transfer files on a connected Android phone
+Exec=$BIN_DIR/adb-cam files
+Icon=system-file-manager
+Terminal=false
+Type=Application
+Categories=Utility;FileManager;
+EOF
+chmod 755 "$APPLICATIONS_DIR/cam-rec-phone-files.desktop"
 
 if command -v xfconf-query >/dev/null 2>&1; then
     key="<Primary><Shift>R"

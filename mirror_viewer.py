@@ -196,6 +196,9 @@ class MirrorViewer(Gtk.Window):
         adb_tools_item = Gtk.MenuItem.new_with_label("Open ADB tools…")
         adb_tools_item.connect("activate", self.open_phone_tools)
         tools_menu.append(adb_tools_item)
+        phone_files_item = Gtk.MenuItem.new_with_label("Browse phone files…")
+        phone_files_item.connect("activate", self.open_phone_files)
+        tools_menu.append(phone_files_item)
         help_item = Gtk.MenuItem.new_with_label("Connection & controls help")
         help_item.connect("activate", self.show_help)
         tools_menu.append(help_item)
@@ -623,6 +626,18 @@ class MirrorViewer(Gtk.Window):
             subprocess.Popen([sys.executable, str(tools_path)], start_new_session=True)
         except OSError as error:
             self.status.set_text(f"Could not open phone tools: {error}")
+
+    def open_phone_files(self, _button):
+        manager_path = pathlib.Path(__file__).with_name("phone-file-manager.py")
+        if not manager_path.is_file():
+            self.status.set_text("Phone file manager is not installed")
+            return
+        try:
+            subprocess.Popen(
+                [sys.executable, str(manager_path)], start_new_session=True
+            )
+        except OSError as error:
+            self.status.set_text(f"Could not open phone files: {error}")
 
     def image_rect(self):
         allocation = self.video.get_allocation()

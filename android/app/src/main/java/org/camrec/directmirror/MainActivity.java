@@ -13,6 +13,7 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.media.projection.MediaProjectionManager;
+import android.net.Uri;
 import android.os.Bundle;
 import android.provider.Settings;
 import android.os.Handler;
@@ -28,10 +29,13 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import java.util.ArrayList;
+
 public final class MainActivity extends Activity {
     private static final int REQUEST_CAPTURE = 4101;
     private static final int REQUEST_AUDIO_PERMISSION = 4102;
     private static final int REQUEST_CAMERA_PERMISSION = 4103;
+    private static final int REQUEST_FILES_TREE = 4104;
     static final String CAMERA_PREFERENCES = "camrec_camera";
     static final String CAMERA_REQUESTS_ENABLED = "camera_requests_enabled";
     private static final int BACKGROUND = Color.rgb(11, 17, 24);
@@ -54,6 +58,10 @@ public final class MainActivity extends Activity {
     private Button connectButton;
     private Button disconnectButton;
     private Button cameraAccessButton;
+    private Button phoneFilesButton;
+    private TextView phoneFilesStatus;
+    private final ArrayList<Button> recorderControlButtons = new ArrayList<>();
+    private TextView recorderControlStatus;
     private Button startButton;
     private Button stopButton;
     private TextView presenceStatus;
@@ -157,8 +165,38 @@ public final class MainActivity extends Activity {
         cameraAccessButton = makeButton("", Color.rgb(37, 49, 58), TEXT);
         cameraAccessButton.setOnClickListener(view -> toggleCameraRequests());
         connectionCard.addView(cameraAccessButton, matchWrap());
+        phoneFilesButton = makeButton("Choose shared files folder", CARD, TEXT);
+        LinearLayout.LayoutParams filesButtonParams = matchWrap();
+        filesButtonParams.topMargin = dp(8);
+        connectionCard.addView(phoneFilesButton, filesButtonParams);
+        phoneFilesButton.setOnClickListener(view -> chooseSharedFilesFolder());
+        phoneFilesStatus = text("", 12, MUTED, false);
+        phoneFilesStatus.setPadding(0, dp(7), 0, 0);
+        phoneFilesStatus.setText(PhoneFileAccess.hasFolderAccess(this)
+                ? "Shared folder access is ready for the PC."
+                : "Grant access to a shared folder to manage phone files from the PC.");
+        connectionCard.addView(phoneFilesStatus, matchWrap());
 
-        LinearLayout controlsCard = addCard(content, "02  ·  PHONE CONTROLS",
+        LinearLayout recorderCard = addCard(content, "02  ·  PC RECORDER",
+                "Control recording and the phone-camera overlay over this CAM_REC connection.");
+        LinearLayout recordingActions = addActionRow(recorderCard);
+        addRecorderActionButton(recordingActions, "Start", "start");
+        addRecorderActionButton(recordingActions, "Pause / Resume", "pause");
+        addRecorderActionButton(recordingActions, "Stop", "stop");
+        LinearLayout cameraActions = addActionRow(recorderCard);
+        addRecorderActionButton(cameraActions, "Rotate", "rotate");
+        addRecorderActionButton(cameraActions, "Layout", "layout");
+        addRecorderActionButton(cameraActions, "Switch camera", "switch");
+        LinearLayout zoomActions = addActionRow(recorderCard);
+        addRecorderActionButton(zoomActions, "Zoom −", "zoom_out");
+        addRecorderActionButton(zoomActions, "Zoom +", "zoom_in");
+        addRecorderActionButton(zoomActions, "Reset zoom", "zoom_reset");
+        recorderControlStatus = text("Connect in standby to use remote PC controls.",
+                12, MUTED, false);
+        recorderControlStatus.setPadding(0, dp(9), 0, 0);
+        recorderCard.addView(recorderControlStatus, matchWrap());
+
+        LinearLayout controlsCard = addCard(content, "03  ·  PHONE CONTROLS",
                 "Allow taps, swipes, navigation, and typing from your PC.");
         controlsStatus = text("", 13, MUTED, false);
         controlsStatus.setPadding(0, dp(14), 0, dp(10));
@@ -168,7 +206,7 @@ public final class MainActivity extends Activity {
                 startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
         controlsCard.addView(enableControls, matchWrap());
 
-        LinearLayout sessionCard = addCard(content, "03  ·  SCREEN SHARING",
+        LinearLayout sessionCard = addCard(content, "04  ·  SCREEN SHARING",
                 "Connect first, then approve screen sharing only when you want to mirror.");
         keepAwake = new CheckBox(this);
         keepAwake.setText("Keep screen awake");
@@ -277,6 +315,37 @@ public final class MainActivity extends Activity {
         supporting.setPadding(0, dp(7), 0, dp(8));
         card.addView(supporting, matchWrap());
         return card;
+    }
+
+    private LinearLayout addActionRow(LinearLayout parent) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams params = matchWrap();
+        params.topMargin = dp(8);
+        parent.addView(row, params);
+        return row;
+    }
+
+    private void addRecorderActionButton(LinearLayout row, String label, String action) {
+        Button button = makeButton(label, CARD, TEXT);
+        button.setTextSize(12);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+        );
+        if (row.getChildCount() > 0) {
+            params.leftMargin = dp(6);
+        }
+        row.addView(button, params);
+        recorderControlButtons.add(button);
+        button.setOnClickListener(view -> {
+            if (PhonePresenceService.sendRecorderAction(action)) {
+                recorderControlStatus.setText(label + " command queued for the PC.");
+                recorderControlStatus.setTextColor(ACCENT);
+            } else {
+                recorderControlStatus.setText("PC control command could not be sent.");
+                recorderControlStatus.setTextColor(WARNING);
+            }
+        });
     }
 
     private EditText addField(LinearLayout parent, String label, String value, int inputType) {
@@ -435,6 +504,14 @@ public final class MainActivity extends Activity {
                 : "Enable desktop camera requests");
         cameraAccessButton.setEnabled(true);
         cameraAccessButton.setAlpha(1f);
+        for (Button button : recorderControlButtons) {
+            button.setEnabled(connected);
+            button.setAlpha(connected ? 1f : 0.55f);
+        }
+        recorderControlStatus.setText(connected
+                ? "PC recorder controls are ready."
+                : "Connect in standby to use remote PC controls.");
+        recorderControlStatus.setTextColor(connected ? ACCENT : MUTED);
     }
 
     private void toggleCameraRequests() {
@@ -448,6 +525,7 @@ public final class MainActivity extends Activity {
             refreshPresenceState();
             return;
         }
+
         if (checkSelfPermission(Manifest.permission.CAMERA)
                 != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(
@@ -457,6 +535,18 @@ public final class MainActivity extends Activity {
             return;
         }
         enableCameraRequests();
+    }
+
+    private void chooseSharedFilesFolder() {
+        Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                        | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        try {
+            startActivityForResult(picker, REQUEST_FILES_TREE);
+        } catch (RuntimeException error) {
+            setStatus("Could not open Android's folder picker: " + error.getMessage(), false);
+        }
     }
 
     private void enableCameraRequests() {
@@ -670,6 +760,28 @@ public final class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQUEST_FILES_TREE) {
+            if (resultCode != RESULT_OK || data == null || data.getData() == null) {
+                setStatus("Shared-folder access was not granted.", false);
+                return;
+            }
+            Uri treeUri = data.getData();
+            int grantFlags = data.getFlags()
+                    & (Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+            try {
+                getContentResolver().takePersistableUriPermission(treeUri, grantFlags);
+                PhoneFileAccess.saveFolderAccess(this, treeUri);
+                phoneFilesStatus.setText("Shared folder access is ready for the PC.");
+                phoneFilesStatus.setTextColor(ACCENT);
+                setStatus("Shared storage access granted.", true);
+            } catch (SecurityException error) {
+                phoneFilesStatus.setText("Android could not retain folder access.");
+                phoneFilesStatus.setTextColor(WARNING);
+                setStatus("Could not retain folder access: " + error.getMessage(), false);
+            }
+            return;
+        }
         if (requestCode != REQUEST_CAPTURE) {
             return;
         }

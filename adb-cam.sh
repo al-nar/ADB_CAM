@@ -36,6 +36,13 @@ case "$ACTION" in
         fi
         adb devices -l
         ;;
+    files)
+        if [[ ! -f "$SCRIPT_DIR/phone-file-manager.py" ]]; then
+            echo "CAM_REC phone file manager is not installed." >&2
+            exit 1
+        fi
+        exec python3 "$SCRIPT_DIR/phone-file-manager.py"
+        ;;
     connect)
         if [[ -z "${2:-}" || "$2" != *:* ]]; then
             echo "Usage: adb-cam connect IP:PORT" >&2
@@ -51,7 +58,7 @@ case "$ACTION" in
         adb devices -l
         ;;
     *)
-        echo "Usage: adb-cam {update|mirror [--port PORT]|devices|connect IP:PORT}" >&2
+        echo "Usage: adb-cam {update|mirror [--port PORT]|files|devices|connect IP:PORT}" >&2
         exit 2
         ;;
 esac

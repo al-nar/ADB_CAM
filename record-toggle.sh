@@ -111,6 +111,7 @@ stop_cam() {
     stop_phone_cam
     stop_net_cam
     rm -f "$OVERLAY_STATE_FILE"
+    rm -f "$CAMREC_ID_FILE"
     rm -f "$CAM_ROWS_FILE" "$CAM_CUR_FILE"
     return 0
 }
@@ -125,7 +126,9 @@ SCRCPY_LOG="$RUN_DIR/scrcpy.log"
 PHONE_CAMERA_BRIDGE="$SCRIPT_DIR/phone-camera-bridge.py"
 CAMREC_CONTROL_SOCKET="${XDG_RUNTIME_DIR:-/tmp/camrec-$(id -u)}/camrec-camera.sock"
 CAMREC_PID_FILE="$RUN_DIR/camrec-camera.pid"
+CAMREC_ID_FILE="$RUN_DIR/camrec-camera.id"
 CAMREC_LOG="$RUN_DIR/camrec-camera.log"
+CAM_LOG="$RUN_DIR/circle-cam.log"
 
 # --- Camera takeover: free the camera if other apps are using it ------------
 CAM_TAKEOVER="${CAM_TAKEOVER:-1}"    # 1 = close other apps that hold the camera; 0 = leave them alone
@@ -376,9 +379,16 @@ launch_overlay() {
         "$CAM_DEVICE" "$CAM_MIRROR" "$CAM_FACING" "$CAM_ROTATE_DEFAULT" "$1" > "$OVERLAY_STATE_FILE"
     mkdir -p "$(dirname "$LAYOUT_FILE")"
     printf '%s\n' "$1" > "$LAYOUT_FILE"
+    : > "$CAM_LOG"
     CAM_DEVICE="$CAM_DEVICE" CAM_MIRROR="$CAM_MIRROR" CAM_FACING="$CAM_FACING" CAM_LAYOUT="$1" \
-        CAM_ROTATE_DEFAULT="$CAM_ROTATE_DEFAULT" CAM_CMD_FILE="$CAM_CMD_FILE" python3 "$CAM" >/dev/null 2>&1 9>&- &
+        CAM_ROTATE_DEFAULT="$CAM_ROTATE_DEFAULT" CAM_CMD_FILE="$CAM_CMD_FILE" \
+        python3 "$CAM" >>"$CAM_LOG" 2>&1 9>&- &
     echo $! > "$CAM_PID_FILE"
+    sleep 0.5
+    if ! is_cam "$(cat "$CAM_PID_FILE" 2>/dev/null)"; then
+        rm -f "$CAM_PID_FILE"
+        return 1
+    fi
 }
 
 # Closes only the camera window (the phone stream keeps running) and waits until it is gone.
@@ -571,7 +581,7 @@ CAM_ROWS=()
 PHONE_SERIAL=""
 PHONE_FACING="front"
 PHONE_CAM_SIZE_USED=""
-AUTO_SELECT_SINGLE="${AUTO_SELECT_SINGLE:-${CAM_TAKEOVER:-1}}"   # 1 = select the only detected phone automatically
+AUTO_SELECT_SINGLE="${AUTO_SELECT_SINGLE:-0}"   # 1 = skip the chooser when only one phone is available
 
 scan_camrec_devices() {
     CAMREC_DEVICE_IDS=()
@@ -1188,6 +1198,7 @@ start)
         elif [ "$PHONE_SOURCE" = "camrec" ]; then
             CAM_FACING=camrec
             CAM_MIRROR=0
+            printf '%s\n' "$PHONE_SERIAL" > "$CAMREC_ID_FILE"
         else
             CAM_FACING="$PHONE_FACING"
             [ "$PHONE_FACING" != "front" ] && CAM_MIRROR=0   # only mirror the front camera
@@ -1203,7 +1214,10 @@ start)
     fi
     if [ -n "$CAM_DEVICE" ] && [ -f "$CAM" ]; then
         LAYOUT=$(choose_layout)    # circle overlay or fullscreen (asked each time)
-        launch_overlay "$LAYOUT"
+        if ! launch_overlay "$LAYOUT"; then
+            err=$(tail -n 8 "$CAM_LOG" 2>/dev/null)
+            ui_error "Camera preview could not start:"$'\n'"${err:-The preview process exited during startup.}"$'\n\n'"Recording will continue without the camera overlay."
+        fi
     fi
 
     python3 "$UI" countdown || true
@@ -1231,6 +1245,10 @@ start)
 
 pause)
     if [ ! -f "$SESSION_FILE" ]; then
+        if [ "${CAMREC_REMOTE_ACTION:-0}" = "1" ]; then
+            notify_brief "Screen Recorder" "No active recording to pause or resume"
+            exit 0
+        fi
         passthrough ctrl+shift+p
         exit 0
     fi
@@ -1258,6 +1276,10 @@ stop)
     if [ ! -f "$SESSION_FILE" ]; then
         stop_cam   # also turns off a stray camera when nothing is recording
         release_audio
+        if [ "${CAMREC_REMOTE_ACTION:-0}" = "1" ]; then
+            notify_brief "Screen Recorder" "No active recording to stop"
+            exit 0
+        fi
         passthrough ctrl+shift+s     # normal Save As (etc.) in the program you were using
         exit 0
     fi
@@ -1309,6 +1331,10 @@ stop)
 
 rotate)
     if [ ! -f "$SESSION_FILE" ]; then
+        if [ "${CAMREC_REMOTE_ACTION:-0}" = "1" ]; then
+            notify_brief "Rotate camera" "No active recording"
+            exit 0
+        fi
         passthrough ctrl+shift+o
         exit 0
     fi
@@ -1322,7 +1348,19 @@ rotate)
 
 switch)
     if [ ! -f "$SESSION_FILE" ]; then
+        if [ "${CAMREC_REMOTE_ACTION:-0}" = "1" ]; then
+            notify_brief "Switch camera" "No active recording"
+            exit 0
+        fi
         passthrough ctrl+shift+x
+        exit 0
+    fi
+    if [ -s "$CAMREC_ID_FILE" ]; then
+        if python3 "$PHONE_CAMERA_BRIDGE" --switch "$(cat "$CAMREC_ID_FILE")" >/dev/null 2>&1; then
+            notify_brief "Switch camera" "Switched CAM_REC phone camera"
+        else
+            ui_error "Could not switch the CAM_REC phone camera. Check that the phone is still connected and streaming."
+        fi
         exit 0
     fi
     if [ ! -s "$CAM_ROWS_FILE" ] || [ ! -s "$CAM_CUR_FILE" ]; then
@@ -1370,12 +1408,27 @@ switch)
 
 layout)
     if [ ! -f "$SESSION_FILE" ]; then
+        if [ "${CAMREC_REMOTE_ACTION:-0}" = "1" ]; then
+            notify_brief "Camera layout" "No active recording"
+            exit 0
+        fi
         passthrough ctrl+shift+f
         exit 0
     fi
     pid=$(cat "$CAM_PID_FILE" 2>/dev/null)
     if ! is_cam "$pid"; then
-        notify_brief "Camera layout" "No camera window is running"
+        if [ ! -s "$OVERLAY_STATE_FILE" ]; then
+            notify_brief "Camera layout" "No camera window or saved layout is available"
+            exit 0
+        fi
+        IFS='|' read -r CAM_DEVICE CAM_MIRROR CAM_FACING CAM_ROTATE_DEFAULT LAYOUT < "$OVERLAY_STATE_FILE"
+        if launch_overlay "$LAYOUT"; then
+            notify_brief "Camera layout" "Camera preview restored in $LAYOUT layout"
+        else
+            err=$(tail -n 8 "$CAM_LOG" 2>/dev/null)
+            ui_error "Camera preview could not be restored:"$'\n'"${err:-The preview process exited during startup.}"
+            exit 1
+        fi
         exit 0
     fi
     if [ ! -s "$OVERLAY_STATE_FILE" ]; then
@@ -1458,6 +1511,10 @@ zoom)
         *)     ARG=in; KEYNAME=ctrl+shift+Up ;;
     esac
     if [ ! -f "$SESSION_FILE" ]; then
+        if [ "${CAMREC_REMOTE_ACTION:-0}" = "1" ]; then
+            notify_brief "Camera zoom" "No active recording"
+            exit 0
+        fi
         passthrough "$KEYNAME"
         exit 0
     fi

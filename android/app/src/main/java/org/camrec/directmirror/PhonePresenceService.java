@@ -14,6 +14,9 @@ import android.os.IBinder;
 import android.util.Base64;
 import android.util.Log;
 
+import org.json.JSONObject;
+import org.json.JSONException;
+
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
@@ -22,6 +25,10 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class PhonePresenceService extends Service {
     private static final String TAG = "CamRecPresence";
@@ -34,11 +41,85 @@ public final class PhonePresenceService extends Service {
     private static final long HEARTBEAT_INTERVAL_MS = 5000;
     private static final long RECONNECT_DELAY_MS = 2000;
     private static final long MAX_RECONNECT_DELAY_MS = 15000;
+    private static final ExecutorService PHONE_MESSAGE_EXECUTOR =
+            Executors.newSingleThreadExecutor(runnable -> {
+                Thread thread = new Thread(runnable, "camrec-phone-messages");
+                thread.setDaemon(true);
+                return thread;
+            });
     private static volatile boolean connected;
     private static volatile String status = "Not connected to a computer.";
 
     static boolean isConnected() {
         return connected;
+    }
+
+    private void handleFileRequest(String requestId, String encodedRequest) {
+        if (!requestId.matches("[0-9a-f]{32}")
+                || encodedRequest.length() > 90000) {
+            sendFileResponse(requestId, errorResponse("Invalid file request."));
+            return;
+        }
+        if (!fileOperationActive.compareAndSet(false, true)) {
+            sendFileResponse(requestId, errorResponse("Another file operation is still running."));
+            return;
+        }
+        Thread operation = new Thread(() -> {
+            try {
+                byte[] requestBytes = Base64.decode(encodedRequest, Base64.DEFAULT);
+                JSONObject request = new JSONObject(
+                        new String(requestBytes, StandardCharsets.UTF_8)
+                );
+                String action = request.optString("operation", "");
+                if ("upload".equals(action) || "download".equals(action)) {
+                    PhoneFileAccess.Transfer transfer =
+                            PhoneFileAccess.prepareTransfer(this, request, requestId);
+                    sendFileResponse(requestId, transfer.readyResponse());
+                    PhoneFileAccess.transfer(this, transfer);
+                    sendFileResponse(requestId, new JSONObject().put("ok", true));
+                } else {
+                    sendFileResponse(requestId, PhoneFileAccess.execute(this, request));
+                }
+            } catch (Exception error) {
+                Log.w(TAG, "CAM_REC file operation failed.", error);
+                sendFileResponse(requestId, errorResponse(error.getMessage()));
+            } finally {
+                fileOperationActive.set(false);
+            }
+        }, "camrec-phone-files");
+        operation.start();
+    }
+
+    private JSONObject errorResponse(String message) {
+        String safeMessage = message == null || message.trim().isEmpty()
+                ? "Phone file operation failed." : message;
+        JSONObject response = new JSONObject();
+        try {
+            response.put("ok", false);
+            response.put("error", safeMessage);
+            return response;
+        } catch (JSONException error) {
+            throw new IllegalStateException("Could not encode a file-operation error.", error);
+        }
+    }
+
+    private void sendFileResponse(String requestId, JSONObject response) {
+        OutputStream output = activeOutput;
+        if (output == null) {
+            return;
+        }
+        try {
+            String encoded = Base64.encodeToString(
+                    response.toString().getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP
+            );
+            synchronized (output) {
+                output.write(("FILE_RESPONSE " + requestId + " " + encoded + "\n")
+                        .getBytes(StandardCharsets.US_ASCII));
+                output.flush();
+            }
+        } catch (IOException error) {
+            Log.w(TAG, "Could not return a phone file operation result.", error);
+        }
     }
 
     private void handleCameraRequest(String command) {
@@ -81,6 +162,19 @@ public final class PhonePresenceService extends Service {
         return currentService != null && currentService.running;
     }
 
+    static boolean sendRecorderAction(String action) {
+        if (action == null
+                || !action.matches("start|pause|stop|rotate|switch|layout|zoom_in|zoom_out|zoom_reset")) {
+            return false;
+        }
+        PhonePresenceService service = currentService;
+        OutputStream output = service == null ? null : service.activeOutput;
+        if (output == null || !connected) {
+            return false;
+        }
+        return queuePhoneMessage(output, "RECORDER_ACTION " + action);
+    }
+
     static String getStatus() {
         return status;
     }
@@ -111,14 +205,25 @@ public final class PhonePresenceService extends Service {
         if (safeMessage.length() > 180) {
             safeMessage = safeMessage.substring(0, 180);
         }
+        queuePhoneMessage(output, "CAMERA_STATUS " + token + " " + safeMessage);
+    }
+
+    private static boolean queuePhoneMessage(OutputStream output, String message) {
         try {
-            synchronized (output) {
-                output.write(("CAMERA_STATUS " + token + " " + safeMessage + "\n")
-                        .getBytes(StandardCharsets.US_ASCII));
-                output.flush();
-            }
-        } catch (IOException error) {
-            Log.w(TAG, "Could not report camera status to the computer.", error);
+            PHONE_MESSAGE_EXECUTOR.execute(() -> {
+                try {
+                    synchronized (output) {
+                        output.write((message + "\n").getBytes(StandardCharsets.US_ASCII));
+                        output.flush();
+                    }
+                } catch (IOException error) {
+                    Log.w(TAG, "Could not send a message to the computer.", error);
+                }
+            });
+            return true;
+        } catch (RejectedExecutionException error) {
+            Log.e(TAG, "Could not queue a message for the computer.", error);
+            return false;
         }
     }
 
@@ -146,6 +251,7 @@ public final class PhonePresenceService extends Service {
     private int port;
     private boolean cameraRequestsEnabled;
     private volatile OutputStream activeOutput;
+    private final AtomicBoolean fileOperationActive = new AtomicBoolean();
     private Thread connectionThread;
     private static volatile PhonePresenceService currentService;
 
@@ -312,6 +418,19 @@ public final class PhonePresenceService extends Service {
                     String response = reader.readLine();
                     if (response != null && response.startsWith("CAMERA_REQUEST ")) {
                         handleCameraRequest(response);
+                        continue;
+                    }
+                    if ("CAMERA_TOGGLE".equals(response)) {
+                        CameraStreamService.requestFacingToggle();
+                        continue;
+                    }
+                    if (response != null && response.startsWith("FILE_REQUEST ")) {
+                        String[] parts = response.split(" ", 3);
+                        if (parts.length == 3) {
+                            handleFileRequest(parts[1], parts[2]);
+                        } else {
+                            sendFileResponse("0", errorResponse("Invalid file request."));
+                        }
                         continue;
                     }
                     if (!"PONG".equals(response)) {

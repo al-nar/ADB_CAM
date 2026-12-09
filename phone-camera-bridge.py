@@ -20,6 +20,9 @@ CONTROL_SOCKET = os.environ.get(
 )
 CAMERA_STREAM_PORT = 28746
 MAX_FRAME_SIZE = 8 * 1024 * 1024
+SOCKET_BUFFER_SIZE = 128 * 1024
+FRAME_WIDTH = 1280
+FRAME_HEIGHT = 720
 active_ffmpeg = None
 
 
@@ -78,6 +81,9 @@ def stream(device_id, device, video_device):
                     detail = f" Last phone status: {status}." if status else ""
                     raise RuntimeError("Timed out waiting for the phone camera." + detail)
         with connection:
+            connection.setsockopt(
+                socket.SOL_SOCKET, socket.SO_RCVBUF, SOCKET_BUFFER_SIZE
+            )
             connection.settimeout(15)
             reader = connection.makefile("rb")
             expected = f"CAMREC-CAMERA/1 {token}\n".encode("ascii")
@@ -87,12 +93,15 @@ def stream(device_id, device, video_device):
             ffmpeg = subprocess.Popen(
                 [
                     "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "warning",
-                    "-fflags", "nobuffer", "-flags", "low_delay",
-                    "-f", "mjpeg", "-framerate", "15", "-i", "pipe:0",
+                    "-fflags", "nobuffer", "-flags", "low_delay", "-threads", "1",
+                    "-thread_queue_size", "1", "-f", "mjpeg", "-framerate", "30",
+                    "-probesize", "32", "-analyzeduration", "0",
+                    "-use_wallclock_as_timestamps", "1", "-i", "pipe:0",
                     "-an", "-vf",
-                    "scale=1280:720:force_original_aspect_ratio=decrease,"
-                    "pad=1280:720:(ow-iw)/2:(oh-ih)/2",
-                    "-pix_fmt", "yuv420p", "-f", "v4l2", video_device,
+                    f"scale={FRAME_WIDTH}:{FRAME_HEIGHT}:force_original_aspect_ratio=decrease,"
+                    f"pad={FRAME_WIDTH}:{FRAME_HEIGHT}:(ow-iw)/2:(oh-ih)/2",
+                    "-pix_fmt", "yuv420p", "-fps_mode", "passthrough",
+                    "-f", "v4l2", video_device,
                 ],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.DEVNULL,
@@ -116,6 +125,7 @@ def stream(device_id, device, video_device):
                         raise RuntimeError("Phone camera disconnected in the middle of a frame.")
                     ffmpeg.stdin.write(chunk)
                     remaining -= len(chunk)
+                ffmpeg.stdin.flush()
                 if frame_count == 0:
                     print("STREAM_READY", flush=True)
                 frame_count += 1
@@ -147,11 +157,15 @@ def main():
     parser = argparse.ArgumentParser(description="Bridge a CAM_REC phone camera to V4L2.")
     parser.add_argument("--list", action="store_true", help="list connected CAM_REC phones")
     parser.add_argument("--stream", metavar="DEVICE_ID", help="stream a connected phone")
+    parser.add_argument("--switch", metavar="DEVICE_ID", help="switch the active phone camera")
     parser.add_argument("--video-device", default="/dev/video10")
     args = parser.parse_args()
     try:
         if args.list:
             print(json.dumps(control({"action": "list"})))
+            return 0
+        if args.switch:
+            print(json.dumps(control({"action": "switch-camera", "id": args.switch})))
             return 0
         if args.stream:
             devices = control({"action": "list"}).get("devices", [])

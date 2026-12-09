@@ -4,11 +4,14 @@ import base64
 import http.server
 import ipaddress
 import json
+import mimetypes
 import os
 import pathlib
+import queue
 import secrets
 import socket
 import socketserver
+import shutil
 import subprocess
 import sys
 import threading
@@ -19,6 +22,7 @@ import uuid
 DEFAULT_PORT = 28743
 APK_PORT = 28744
 PRESENCE_PORT = 28745
+FILE_TRANSFER_PORT = 28747
 TAILSCALE_NETWORK = ipaddress.ip_network("100.64.0.0/10")
 APP_NAME = "CAM_REC phone mirror"
 APK_NAME = "direct-mirror.apk"
@@ -31,6 +35,19 @@ CAMERA_CONTROL_SOCKET = os.environ.get(
 PRESENCE_LOCK = threading.Lock()
 PRESENCE_DEVICES = {}
 PENDING_CAMERA_REQUESTS = {}
+PENDING_FILE_REQUESTS = {}
+PENDING_FILE_TRANSFERS = {}
+RECORDER_ACTIONS = {
+    "start": ("start",),
+    "pause": ("pause",),
+    "stop": ("stop",),
+    "rotate": ("rotate",),
+    "switch": ("switch",),
+    "layout": ("layout",),
+    "zoom_in": ("zoom", "in"),
+    "zoom_out": ("zoom", "out"),
+    "zoom_reset": ("zoom", "reset"),
+}
 
 
 def open_mirror_window(connection, reconnect_acceptor=None):
@@ -196,7 +213,11 @@ def handle_presence_connection(connection, address, pin):
         )
         reader = connection.makefile("rb")
         while True:
-            message = reader.readline(256)
+            message = reader.readline(1_048_577)
+            if not message:
+                break
+            if len(message) > 1_048_576 or not message.endswith(b"\n"):
+                raise ValueError("CAM_REC standby message exceeded its size limit.")
             if message == b"PING\n":
                 with writer_lock:
                     connection.sendall(b"PONG\n")
@@ -208,6 +229,21 @@ def handle_presence_connection(connection, address, pin):
                         if pending is not None:
                             pending["status"] = parts[2]
                     print(f"Phone camera status ({model}): {parts[2]}", flush=True)
+            elif message.startswith(b"RECORDER_ACTION "):
+                parts = message.decode("ascii", "replace").strip().split(" ", 1)
+                if len(parts) == 2:
+                    run_recorder_action(parts[1], model)
+            elif message.startswith(b"FILE_RESPONSE "):
+                parts = message.decode("ascii", "replace").strip().split(" ", 2)
+                if len(parts) == 3:
+                    with PRESENCE_LOCK:
+                        responses = PENDING_FILE_REQUESTS.get(parts[1])
+                    if responses is not None:
+                        try:
+                            responses.put_nowait(parts[2])
+                        except queue.Full:
+                            print("Ignored an unexpected duplicate phone file response.",
+                                  file=sys.stderr)
             else:
                 break
     except (OSError, UnicodeDecodeError, ValueError) as error:
@@ -220,6 +256,232 @@ def handle_presence_connection(connection, address, pin):
         connection.close()
         if authenticated:
             print(f"Phone disconnected from standby ({address[0]}).", flush=True)
+
+
+def run_recorder_action(action, model):
+    arguments = RECORDER_ACTIONS.get(action)
+    if arguments is None:
+        print(f"Ignored unsupported recorder action from {model}: {action!r}", file=sys.stderr)
+        return
+    recorder = shutil.which("record-toggle")
+    if recorder is None:
+        fallback = pathlib.Path("/usr/lib/cam-rec/record-toggle.sh")
+        if fallback.is_file():
+            recorder = str(fallback)
+    if recorder is None:
+        print(
+            "Could not run a remote recorder action: record-toggle is not installed.",
+            file=sys.stderr,
+        )
+        return
+    log_path = pathlib.Path.home() / ".cache" / "cam-rec" / "remote-recorder.log"
+    try:
+        log_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with log_path.open("a", encoding="utf-8") as log:
+            subprocess.Popen(
+                [recorder, *arguments],
+                env={**os.environ, "CAMREC_REMOTE_ACTION": "1"},
+                stdin=subprocess.DEVNULL,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+        print(f"Remote recorder action from {model}: {action}", flush=True)
+    except OSError as error:
+        print(f"Could not run remote recorder action {action}: {error}", file=sys.stderr)
+
+
+def register_file_request(device_id, request_id):
+    with PRESENCE_LOCK:
+        device = PRESENCE_DEVICES.get(device_id)
+        if device is None:
+            raise RuntimeError("The selected CAM_REC phone disconnected.")
+        responses = queue.Queue(maxsize=4)
+        PENDING_FILE_REQUESTS[request_id] = responses
+    return device, responses
+
+
+def request_phone_file(device, responses, request_id, request):
+    encoded = base64.b64encode(
+        json.dumps(request, separators=(",", ":")).encode("utf-8")
+    ).decode("ascii")
+    try:
+        with device["writer_lock"]:
+            device["connection"].sendall(
+                f"FILE_REQUEST {request_id} {encoded}\n".encode("ascii")
+            )
+    except OSError:
+        with PRESENCE_LOCK:
+            PENDING_FILE_REQUESTS.pop(request_id, None)
+        raise RuntimeError("The CAM_REC phone connection was lost.")
+    try:
+        message = responses.get(timeout=30)
+    except queue.Empty as error:
+        with PRESENCE_LOCK:
+            PENDING_FILE_REQUESTS.pop(request_id, None)
+        raise RuntimeError("The phone did not respond to the file request.") from error
+    try:
+        return json.loads(message)
+    except json.JSONDecodeError as error:
+        raise RuntimeError("The phone returned an invalid file response.") from error
+
+
+def copy_exact(source, destination, size):
+    remaining = size
+    while remaining:
+        chunk = source.read(min(1024 * 1024, remaining))
+        if not chunk:
+            raise OSError("File transfer ended before the expected size.")
+        destination.write(chunk)
+        remaining -= len(chunk)
+
+
+def perform_phone_file_operation(request):
+    device_id = request.get("deviceId")
+    operation = request.get("operation")
+    if not isinstance(device_id, str) or not isinstance(operation, str):
+        raise ValueError("A connected phone and file operation are required.")
+    allowed = {"info", "list", "mkdir", "delete", "rename", "copy", "move", "upload", "download"}
+    if operation not in allowed:
+        raise ValueError("Unsupported phone-file operation.")
+    request_id = uuid.uuid4().hex
+    device, responses = register_file_request(device_id, request_id)
+    remote = {"operation": operation}
+    for key in ("parentId", "offset", "documentId", "name", "sourceParentId",
+                "destinationParentId"):
+        if key in request:
+            remote[key] = request[key]
+
+    transfer_state = None
+    temp_path = None
+    try:
+        if operation in ("upload", "download"):
+            token = secrets.token_hex(24)
+            transfer_queue = queue.Queue(maxsize=1)
+            transfer_done = threading.Event()
+            transfer_state = {
+                "token": token,
+                "connection": transfer_queue,
+                "done": transfer_done,
+            }
+            with PRESENCE_LOCK:
+                PENDING_FILE_TRANSFERS[request_id] = transfer_state
+            remote.update({
+                "host": device["host"],
+                "port": FILE_TRANSFER_PORT,
+                "token": token,
+            })
+            if operation == "upload":
+                source_path = pathlib.Path(request.get("localPath", ""))
+                if not source_path.is_file():
+                    raise ValueError("Select a regular local file to upload.")
+                size = source_path.stat().st_size
+                if size > 2 * 1024 * 1024 * 1024:
+                    raise ValueError("File exceeds the 2 GiB transfer limit.")
+                remote.update({
+                    "name": source_path.name,
+                    "size": size,
+                    "mime": mimetypes.guess_type(source_path.name)[0]
+                    or "application/octet-stream",
+                })
+            else:
+                destination = pathlib.Path(request.get("localPath", ""))
+                if destination.exists() and not request.get("overwrite", False):
+                    raise FileExistsError("The download destination already exists.")
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                temp_path = destination.with_name(
+                    destination.name + f".{request_id}.part"
+                )
+
+        result = request_phone_file(device, responses, request_id, remote)
+        if result.get("ok") is not True:
+            raise RuntimeError(result.get("error", "Phone file operation failed."))
+        if operation not in ("upload", "download"):
+            return result
+
+        size = result.get("size")
+        if not isinstance(size, int) or size < 0 or size > 2 * 1024 * 1024 * 1024:
+            raise RuntimeError("The phone returned an invalid file size.")
+        try:
+            transfer_connection = transfer_state["connection"].get(timeout=30)
+        except queue.Empty as error:
+            raise RuntimeError("The phone did not start the file transfer.") from error
+        try:
+            transfer_connection.settimeout(120)
+            if operation == "upload":
+                with pathlib.Path(request["localPath"]).open("rb") as source:
+                    with transfer_connection.makefile("wb") as target:
+                        copy_exact(source, target, size)
+            else:
+                destination = pathlib.Path(request["localPath"])
+                with transfer_connection.makefile("rb") as source, temp_path.open("wb") as target:
+                    copy_exact(source, target, size)
+                os.replace(temp_path, destination)
+        finally:
+            transfer_state["done"].set()
+            transfer_connection.close()
+        try:
+            result = json.loads(responses.get(timeout=30))
+        except queue.Empty as error:
+            raise RuntimeError("The phone did not confirm the completed transfer.") from error
+        except json.JSONDecodeError as error:
+            raise RuntimeError("The phone returned an invalid transfer result.") from error
+        if result.get("ok") is not True:
+            raise RuntimeError(result.get("error", "Phone file transfer failed."))
+        return {"ok": True, "name": result.get("name", request.get("name", "")), "size": size}
+    finally:
+        with PRESENCE_LOCK:
+            PENDING_FILE_REQUESTS.pop(request_id, None)
+            PENDING_FILE_TRANSFERS.pop(request_id, None)
+        if temp_path is not None:
+            temp_path.unlink(missing_ok=True)
+
+
+def read_bounded_line(connection, limit=256):
+    line = bytearray()
+    while len(line) <= limit:
+        character = connection.recv(1)
+        if not character:
+            return bytes(line)
+        line.extend(character)
+        if character == b"\n":
+            return bytes(line)
+    raise ValueError("File transfer handshake is too long.")
+
+
+class FileTransferServer(socketserver.ThreadingTCPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+
+def file_transfer_server():
+    class Handler(socketserver.BaseRequestHandler):
+        def handle(self):
+            connection = self.request
+            connection.settimeout(30)
+            try:
+                parts = read_bounded_line(connection).decode("ascii").strip().split(" ")
+                if len(parts) != 3 or parts[0] != "CAMREC-FILE/1":
+                    return
+                request_id, token = parts[1], parts[2]
+                with PRESENCE_LOCK:
+                    state = PENDING_FILE_TRANSFERS.get(request_id)
+                if state is None or not secrets.compare_digest(state["token"], token):
+                    return
+                state["connection"].put(connection, timeout=5)
+                connection.sendall(b"OK\n")
+                state["done"].wait(timeout=1800)
+            except (OSError, UnicodeDecodeError, ValueError, queue.Full):
+                return
+            finally:
+                connection.close()
+
+    try:
+        return FileTransferServer(("0.0.0.0", FILE_TRANSFER_PORT), Handler)
+    except OSError as error:
+        raise OSError(
+            f"Could not listen for shared-file transfers on port {FILE_TRANSFER_PORT}: {error}"
+        ) from error
 
 
 class CameraControlServer(socketserver.ThreadingUnixStreamServer):
@@ -244,6 +506,26 @@ def camera_control_server():
                             for device_id, device in PRESENCE_DEVICES.items()
                         ]
                     self.wfile.write((json.dumps({"devices": devices}) + "\n").encode())
+                    return
+
+                if action == "switch-camera":
+                    device_id = request.get("id")
+                    if not isinstance(device_id, str):
+                        raise ValueError("A connected phone identifier is required.")
+                    with PRESENCE_LOCK:
+                        device = PRESENCE_DEVICES.get(device_id)
+                    if device is None:
+                        raise ValueError("The selected CAM_REC phone disconnected.")
+                    with device["writer_lock"]:
+                        device["connection"].sendall(b"CAMERA_TOGGLE\n")
+                    self.wfile.write(b'{"ok":true}\n')
+                    return
+
+                if action == "files":
+                    result = perform_phone_file_operation(request)
+                    self.wfile.write(
+                        (json.dumps(result, ensure_ascii=False) + "\n").encode("utf-8")
+                    )
                     return
 
                 if action == "status":
@@ -299,7 +581,7 @@ def camera_control_server():
                         PENDING_CAMERA_REQUESTS.pop(token, None)
                     raise
                 self.wfile.write(b'{"ok":true}\n')
-            except (OSError, ValueError, json.JSONDecodeError) as error:
+            except (OSError, RuntimeError, ValueError, json.JSONDecodeError) as error:
                 self.wfile.write(
                     (json.dumps({"ok": False, "error": str(error)}) + "\n").encode()
                 )
@@ -390,6 +672,13 @@ def main():
         server.close()
         print(error, file=sys.stderr)
         return 1
+    try:
+        transfer_server = file_transfer_server()
+    except OSError as error:
+        server.close()
+        presence_server.close()
+        print(error, file=sys.stderr)
+        return 1
 
     print("CAM_REC direct phone mirror is waiting.")
     tailnet_addresses = [
@@ -410,6 +699,7 @@ def main():
     print("Enter the computer address, port, and PIN in the Android app.")
     print(f"Port: {args.port}")
     print(f"Standby connection port: {PRESENCE_PORT}")
+    print(f"Shared-file transfer port: {FILE_TRANSFER_PORT}")
     print(f"Pairing PIN: {pin}")
     apk_path = pathlib.Path(__file__).with_name(APK_NAME)
     apk_server = start_apk_server(apk_path)
@@ -431,6 +721,7 @@ def main():
         server.close()
         presence_stop.set()
         presence_server.close()
+        transfer_server.server_close()
         print(error, file=sys.stderr)
         return 1
     camera_control_thread = threading.Thread(
@@ -438,6 +729,11 @@ def main():
         daemon=True,
     )
     camera_control_thread.start()
+    transfer_thread = threading.Thread(
+        target=transfer_server.serve_forever,
+        daemon=True,
+    )
+    transfer_thread.start()
     try:
         while True:
             try:
@@ -466,6 +762,8 @@ def main():
         presence_server.close()
         camera_control.shutdown()
         camera_control.server_close()
+        transfer_server.shutdown()
+        transfer_server.server_close()
         pathlib.Path(CAMERA_CONTROL_SOCKET).unlink(missing_ok=True)
         if apk_server:
             apk_server.shutdown()
