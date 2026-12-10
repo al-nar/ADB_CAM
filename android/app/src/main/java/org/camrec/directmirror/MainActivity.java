@@ -34,6 +34,8 @@ import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.view.inputmethod.EditorInfo;
@@ -98,9 +100,6 @@ public final class MainActivity extends Activity {
     private TextView pcPowerStatus;
     private EditText pcUnlockPasswordInput;
     private Button pcUnlockButton;
-    private EditText pcCurrentPasswordInput;
-    private EditText pcNewPasswordInput;
-    private EditText pcConfirmPasswordInput;
     private Button pcChangePasswordButton;
     private TextView pcAppsStatus;
     private LinearLayout pcAppsList;
@@ -147,7 +146,6 @@ public final class MainActivity extends Activity {
                                                 "Secure live view · tap the screen to click",
                                                 ACCENT
                                         );
-                                        pcRemotePinInput.setText("");
                                         try {
                                             ConnectionStore.saveRemotePin(
                                                     MainActivity.this, pin
@@ -210,6 +208,7 @@ public final class MainActivity extends Activity {
     };
     private Button startButton;
     private Button stopButton;
+    private Button forgetConnectionButton;
     private TextView presenceStatus;
     private CheckBox keepAwake;
     private boolean capturePending;
@@ -217,15 +216,21 @@ public final class MainActivity extends Activity {
     private final BroadcastReceiver manualDisconnectReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
-            pcRemoteSessionPin = null;
-            if (pcRemotePinInput != null) {
-                pcRemotePinInput.setText("");
-            }
             stopPcScreen();
+            boolean forgetRequested = intent.getBooleanExtra("forget_requested", false);
             boolean cleared = intent.getBooleanExtra("saved_data_cleared", false);
-            setStatus(cleared
-                    ? "Disconnected. Saved pairing was cleared."
-                    : "Disconnected, but saved pairing could not be cleared.", cleared);
+            if (forgetRequested) {
+                pcRemoteSessionPin = null;
+                if (pcRemotePinInput != null) {
+                    pcRemotePinInput.setText("");
+                }
+            }
+            setStatus(!forgetRequested
+                    ? "Disconnected. Saved PC pairing is kept; tap Connect to reconnect."
+                    : cleared
+                            ? "Disconnected. Saved PC pairing forgotten."
+                            : "Disconnected, but saved PC pairing could not be forgotten.",
+                    !forgetRequested || cleared);
         }
     };
     private String pendingHost;
@@ -330,7 +335,7 @@ public final class MainActivity extends Activity {
         content.addView(intro, matchWrap());
 
         LinearLayout connectionCard = addCard(content, "01  ·  CONNECT",
-                "Pair once. Reconnects until you tap Disconnect.");
+                "Enter the PIN once. Disconnect to pause; reconnect anytime without re-entering it.");
         hostInput = addField(connectionCard, "PC address",
                 initialHost,
                 android.text.InputType.TYPE_CLASS_TEXT
@@ -353,7 +358,7 @@ public final class MainActivity extends Activity {
                 new android.text.InputFilter.LengthFilter(6)
         });
         TextView pairingNote = text(
-                "Enter the 6-digit mirror PIN shown by the PC receiver. Port 28743 is the default.",
+                "Enter the 6-digit PC PIN. Screen mirroring uses port 28743; standby pairing uses port 28745 automatically.",
                 11, MUTED, false
         );
         pairingNote.setPadding(0, dp(5), 0, 0);
@@ -388,6 +393,13 @@ public final class MainActivity extends Activity {
         presenceActions.addView(disconnectButton, disconnectParams);
         connectButton.setOnClickListener(view -> connectInStandby());
         disconnectButton.setOnClickListener(view -> disconnectFromComputer());
+        forgetConnectionButton = makeButton(
+                "Forget saved PC", Color.rgb(37, 49, 58), WARNING
+        );
+        LinearLayout.LayoutParams forgetConnectionParams = matchWrap();
+        forgetConnectionParams.topMargin = dp(8);
+        connectionCard.addView(forgetConnectionButton, forgetConnectionParams);
+        forgetConnectionButton.setOnClickListener(view -> confirmForgetComputer());
         presenceStatus = text(restoreError == null
                 ? PhonePresenceService.getStatus()
                 : "Saved connection unavailable: " + restoreError, 12, MUTED, false);
@@ -404,7 +416,7 @@ public final class MainActivity extends Activity {
                 "PC camera streaming is not available yet.");
 
         LinearLayout recorderCard = addCard(cameraContent, "PC RECORDER",
-                "Control PC recording and camera.");
+                "Choose a camera source and layout; confirm before recording or saving.");
         LinearLayout recordingActions = addActionRow(recorderCard);
         addRecorderActionButton(recordingActions, "Start", "start");
         addRecorderActionButton(recordingActions, "Pause / Resume", "pause");
@@ -434,6 +446,13 @@ public final class MainActivity extends Activity {
 
         LinearLayout sessionCard = addCard(screenContent, "PHONE SCREEN SHARING",
                 "Approve screen sharing when you want to mirror.");
+        TextView pairingPersistenceNote = text(
+                "Enter the PC PIN once. CAM_REC saves it securely and reuses it until you choose Forget saved PC. "
+                        + "Android may still ask you to approve screen sharing.",
+                12, MUTED, false
+        );
+        pairingPersistenceNote.setPadding(0, 0, 0, dp(12));
+        sessionCard.addView(pairingPersistenceNote, matchWrap());
         keepAwake = new CheckBox(this);
         keepAwake.setText("Keep screen awake");
         keepAwake.setTextColor(TEXT);
@@ -474,7 +493,7 @@ public final class MainActivity extends Activity {
         sessionCard.addView(sessionStatus, matchWrap());
 
         LinearLayout pcScreenCard = addCard(screenContent, "REMOTE PC SCREEN",
-                "Verify the PC fingerprint before connecting.");
+                "Enter the PC session PIN once; CAM_REC remembers it securely for remote control.");
         pcFingerprintInput = addField(
                 pcScreenCard, "PC TLS certificate fingerprint", "",
                 android.text.InputType.TYPE_CLASS_TEXT
@@ -485,7 +504,9 @@ public final class MainActivity extends Activity {
         pcFingerprintInput.setText(remoteDraft.fingerprint.isEmpty()
                 ? savedFingerprint : remoteDraft.fingerprint);
         pcRemotePinInput = addField(
-                pcScreenCard, "PC remote PIN", remoteDraft.pin,
+                pcScreenCard, "PC remote PIN",
+                remoteDraft.pin.isEmpty() && pcRemoteSessionPin != null
+                        ? pcRemoteSessionPin : remoteDraft.pin,
                 android.text.InputType.TYPE_CLASS_NUMBER
         );
         pcRemotePinInput.setFilters(new android.text.InputFilter[]{
@@ -504,7 +525,9 @@ public final class MainActivity extends Activity {
         pcFingerprintInput.addTextChangedListener(remoteDraftWatcher);
         pcRemotePinInput.addTextChangedListener(remoteDraftWatcher);
         pcScreenStatus = text(
-                "Remote access requires the PC's verified TLS fingerprint and its session PIN.",
+                pcRemoteSessionPin == null
+                        ? "Verify the PC fingerprint and enter its session PIN once."
+                        : "PC session PIN saved securely. Verify the fingerprint to connect.",
                 12, MUTED, false
         );
         pcScreenStatus.setPadding(0, dp(8), 0, dp(8));
@@ -600,35 +623,16 @@ public final class MainActivity extends Activity {
         pcUnlockButton = makeButton("Unlock PC once", CARD, ACCENT);
         powerCard.addView(pcUnlockButton, matchWrap());
         pcUnlockButton.setOnClickListener(view -> confirmPcUnlock());
-        int passwordInputType = android.text.InputType.TYPE_CLASS_TEXT
-                | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD;
-        pcCurrentPasswordInput = addField(
-                powerCard, "Current Linux password", "", passwordInputType
-        );
-        pcNewPasswordInput = addField(
-                powerCard, "New password", "", passwordInputType
-        );
-        pcConfirmPasswordInput = addField(
-                powerCard, "Confirm new password", "", passwordInputType
-        );
-        for (EditText field : new EditText[]{
-                pcCurrentPasswordInput, pcNewPasswordInput, pcConfirmPasswordInput
-        }) {
-            field.setSaveEnabled(false);
-            field.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
-            field.setFilters(new android.text.InputFilter[]{
-                    new android.text.InputFilter.LengthFilter(256)
-            });
-        }
         TextView passwordChangeNote = text(
-                "Linux verifies your current password. Entries are sent once, then cleared.",
+                "Follow the Linux passwd sequence: current password, new password, then "
+                        + "confirmation. Entries are sent once, then cleared.",
                 11, MUTED, false
         );
         passwordChangeNote.setPadding(0, dp(4), 0, dp(5));
         powerCard.addView(passwordChangeNote, matchWrap());
         pcChangePasswordButton = makeButton("Change password", CARD, ACCENT);
         powerCard.addView(pcChangePasswordButton, matchWrap());
-        pcChangePasswordButton.setOnClickListener(view -> submitPcPasswordChange());
+        pcChangePasswordButton.setOnClickListener(view -> beginPcPasswordChange());
         LinearLayout powerRowOne = addActionRow(powerCard);
         addPcPowerButton(powerRowOne, "Lock PC", "lock", true);
         addPcPowerButton(powerRowOne, "Sleep", "suspend", true);
@@ -857,14 +861,132 @@ public final class MainActivity extends Activity {
         row.addView(button, params);
         recorderControlButtons.add(button);
         button.setOnClickListener(view -> {
-            if (PhonePresenceService.sendRecorderAction(action)) {
-                recorderControlStatus.setText(label + " command queued for the PC.");
-                recorderControlStatus.setTextColor(ACCENT);
+            if ("start".equals(action)) {
+                confirmRecorderStart();
+            } else if ("stop".equals(action)) {
+                confirmRecorderStop();
             } else {
-                recorderControlStatus.setText("PC control command could not be sent.");
-                recorderControlStatus.setTextColor(WARNING);
+                sendRecorderAction(label, action);
             }
         });
+    }
+
+    private void confirmRecorderStart() {
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("Start PC recording?")
+                .setMessage("Choose the camera source and preview layout before recording.")
+                .setNegativeButton("No", null)
+                .setPositiveButton("Choose options", (dialog, which) ->
+                        showRecorderStartOptions())
+                .show();
+    }
+
+    private void showRecorderStartOptions() {
+        SharedPreferences preferences = getPreferences(MODE_PRIVATE);
+        LinearLayout options = new LinearLayout(this);
+        options.setOrientation(LinearLayout.VERTICAL);
+        options.setPadding(dp(20), dp(8), dp(20), dp(4));
+
+        TextView sourceTitle = text("CAMERA SOURCE", 12, ACCENT, true);
+        options.addView(sourceTitle, matchWrap());
+        RadioGroup sourceGroup = new RadioGroup(this);
+        sourceGroup.setOrientation(LinearLayout.VERTICAL);
+        options.addView(sourceGroup, matchWrap());
+        addRecorderOption(sourceGroup, 1, "This connected phone's camera");
+        addRecorderOption(sourceGroup, 2, "PC camera");
+        addRecorderOption(sourceGroup, 3, "No camera overlay");
+        boolean phoneCameraEnabled = getSharedPreferences(
+                CAMERA_PREFERENCES, MODE_PRIVATE
+        ).getBoolean(CAMERA_REQUESTS_ENABLED, false);
+        sourceGroup.getChildAt(0).setEnabled(phoneCameraEnabled);
+        sourceGroup.getChildAt(0).setAlpha(phoneCameraEnabled ? 1f : 0.55f);
+        TextView sourceNote = text(
+                "The phone camera needs desktop camera requests enabled in this tab.",
+                11, MUTED, false
+        );
+        sourceNote.setPadding(0, 0, 0, dp(4));
+        options.addView(sourceNote, matchWrap());
+        String savedSource = preferences.getString("recorder_camera_source", "none");
+        sourceGroup.check("pc".equals(savedSource) ? 2
+                : "phone".equals(savedSource) && phoneCameraEnabled ? 1 : 3);
+
+        TextView layoutTitle = text("CAMERA PREVIEW", 12, ACCENT, true);
+        layoutTitle.setPadding(0, dp(12), 0, 0);
+        options.addView(layoutTitle, matchWrap());
+        RadioGroup layoutGroup = new RadioGroup(this);
+        layoutGroup.setOrientation(LinearLayout.VERTICAL);
+        options.addView(layoutGroup, matchWrap());
+        addRecorderOption(layoutGroup, 1, "Circle overlay");
+        addRecorderOption(layoutGroup, 2, "Fullscreen window");
+        layoutGroup.check("fullscreen".equals(
+                preferences.getString("recorder_camera_layout", "circle")) ? 2 : 1);
+
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("Recording options")
+                .setView(options)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Start recording", (dialog, which) -> {
+                    int sourceId = sourceGroup.getCheckedRadioButtonId();
+                    int layoutId = layoutGroup.getCheckedRadioButtonId();
+                    String source = sourceId == 2 ? "pc"
+                            : sourceId == 3 ? "none" : "phone";
+                    String layout = layoutId == 2 ? "fullscreen" : "circle";
+                    if ("phone".equals(source)
+                            && !getSharedPreferences(CAMERA_PREFERENCES, MODE_PRIVATE)
+                                    .getBoolean(CAMERA_REQUESTS_ENABLED, false)) {
+                        recorderControlStatus.setText(
+                                "Enable desktop camera requests before recording with the phone camera."
+                        );
+                        recorderControlStatus.setTextColor(WARNING);
+                        setStatus("Enable desktop camera requests in the Camera tab, then try again.", false);
+                        return;
+                    }
+                    preferences.edit()
+                            .putString("recorder_camera_source", source)
+                            .putString("recorder_camera_layout", layout)
+                            .apply();
+                    String command = "start_" + source
+                            + ("none".equals(source) ? "" : "_" + layout);
+                    sendRecorderAction("Start recording", command);
+                })
+                .show();
+    }
+
+    private void addRecorderOption(RadioGroup group, int id, String label) {
+        RadioButton option = new RadioButton(this);
+        option.setId(id);
+        option.setText(label);
+        option.setTextColor(TEXT);
+        option.setButtonTintList(new ColorStateList(
+                new int[][]{new int[]{android.R.attr.state_checked}, new int[]{}},
+                new int[]{ACCENT, MUTED}
+        ));
+        group.addView(option, matchWrap());
+    }
+
+    private void confirmRecorderStop() {
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("Stop PC recording?")
+                .setMessage(
+                        "Save the recording, discard it, or keep recording? "
+                                + "Saving opens the destination picker on the PC."
+                )
+                .setPositiveButton("Stop and save", (dialog, which) ->
+                        sendRecorderAction("Stop and save", "stop_save"))
+                .setNeutralButton("Discard", (dialog, which) ->
+                        sendRecorderAction("Stop and discard", "stop_discard"))
+                .setNegativeButton("Keep recording", null)
+                .show();
+    }
+
+    private void sendRecorderAction(String label, String action) {
+        if (PhonePresenceService.sendRecorderAction(action)) {
+            recorderControlStatus.setText(label + " command queued for the PC.");
+            recorderControlStatus.setTextColor(ACCENT);
+        } else {
+            recorderControlStatus.setText("PC control command could not be sent.");
+            recorderControlStatus.setTextColor(WARNING);
+        }
     }
 
     private void addPcKeyButton(LinearLayout row, String label, String key) {
@@ -1492,28 +1614,119 @@ public final class MainActivity extends Activity {
                 .show();
     }
 
-    private void submitPcPasswordChange() {
+    private void beginPcPasswordChange() {
         if (currentPcSessionPin().isEmpty()) {
             pcPowerStatus.setText("Connect the secure PC session first.");
             pcPowerStatus.setTextColor(WARNING);
             return;
         }
-        char[] currentPassword = pcCurrentPasswordInput.getText().toString().toCharArray();
-        char[] newPassword = pcNewPasswordInput.getText().toString().toCharArray();
-        char[] confirmation = pcConfirmPasswordInput.getText().toString().toCharArray();
-        boolean hasRequiredPasswords =
-                currentPassword.length > 0 && newPassword.length > 0;
-        boolean passwordsMatch = java.util.Arrays.equals(newPassword, confirmation);
-        pcCurrentPasswordInput.getText().clear();
-        pcNewPasswordInput.getText().clear();
-        pcConfirmPasswordInput.getText().clear();
-        if (!hasRequiredPasswords || !passwordsMatch) {
-            java.util.Arrays.fill(currentPassword, '\0');
-            java.util.Arrays.fill(newPassword, '\0');
-            java.util.Arrays.fill(confirmation, '\0');
-            pcPowerStatus.setText(!hasRequiredPasswords
-                    ? "Enter the current password and the new password twice."
-                    : "The new password entries do not match.");
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("Change Linux password")
+                .setMessage("CAM_REC will ask for your current password, then your new "
+                        + "password, and then ask you to confirm it, like passwd.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Continue", (dialog, which) -> {
+                    char[][] passwords = new char[3][];
+                    requestPcPasswordInput(
+                            "Current Linux password", "Enter your current password.",
+                            value -> {
+                                passwords[0] = value;
+                                requestPcPasswordInput(
+                                        "New Linux password", "Enter your new password.",
+                                        newValue -> {
+                                            passwords[1] = newValue;
+                                            requestPcPasswordInput(
+                                                    "Confirm new password",
+                                                    "Re-enter the new password.",
+                                                    confirmation -> {
+                                                        passwords[2] = confirmation;
+                                                        submitPcPasswordChange(passwords);
+                                                    },
+                                                    () -> clearPasswordInputs(passwords)
+                                            );
+                                        },
+                                        () -> clearPasswordInputs(passwords)
+                                );
+                            },
+                            () -> clearPasswordInputs(passwords)
+                    );
+                })
+                .show();
+    }
+
+    private void requestPcPasswordInput(
+            String title,
+            String prompt,
+            java.util.function.Consumer<char[]> onSubmit,
+            Runnable onCancel
+    ) {
+        EditText input = new EditText(this);
+        input.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+                | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        input.setSingleLine(true);
+        input.setSaveEnabled(false);
+        input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+        input.setFilters(new android.text.InputFilter[]{
+                new android.text.InputFilter.LengthFilter(256)
+        });
+        input.setPadding(dp(18), dp(10), dp(18), dp(10));
+        android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(this)
+                .setTitle(title)
+                .setMessage(prompt)
+                .setView(input)
+                .setNegativeButton("Cancel", (ignored, which) -> {
+                    input.getText().clear();
+                    onCancel.run();
+                })
+                .setPositiveButton("Next", null)
+                .create();
+        dialog.setOnCancelListener(ignored -> {
+            input.getText().clear();
+            onCancel.run();
+        });
+        dialog.setOnShowListener(ignored -> {
+            dialog.getWindow().setSoftInputMode(
+                    WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE
+            );
+            dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE)
+                    .setOnClickListener(button -> {
+                        char[] value = input.getText().toString().toCharArray();
+                        if (value.length == 0) {
+                            java.util.Arrays.fill(value, '\0');
+                            input.setError("Enter a password to continue.");
+                            return;
+                        }
+                        input.getText().clear();
+                        dialog.dismiss();
+                        onSubmit.accept(value);
+                    });
+            input.requestFocus();
+            InputMethodManager keyboard =
+                    (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+            if (keyboard != null) {
+                input.post(() -> keyboard.showSoftInput(
+                        input, InputMethodManager.SHOW_IMPLICIT
+                ));
+            }
+        });
+        dialog.show();
+    }
+
+    private void clearPasswordInputs(char[][] passwords) {
+        for (char[] password : passwords) {
+            if (password != null) {
+                java.util.Arrays.fill(password, '\0');
+            }
+        }
+    }
+
+    private void submitPcPasswordChange(char[][] passwords) {
+        char[] currentPassword = passwords[0];
+        char[] newPassword = passwords[1];
+        char[] confirmation = passwords[2];
+        if (!java.util.Arrays.equals(newPassword, confirmation)) {
+            clearPasswordInputs(passwords);
+            pcPowerStatus.setText("The new password entries do not match.");
             pcPowerStatus.setTextColor(WARNING);
             return;
         }
@@ -1533,9 +1746,7 @@ public final class MainActivity extends Activity {
                     );
                 } catch (Exception error) {
                     failure = error;
-                    java.util.Arrays.fill(currentPassword, '\0');
-                    java.util.Arrays.fill(newPassword, '\0');
-                    java.util.Arrays.fill(confirmation, '\0');
+                    clearPasswordInputs(passwords);
                 }
                 String message = result;
                 Exception error = failure;
@@ -1550,9 +1761,7 @@ public final class MainActivity extends Activity {
                 });
             });
         } catch (java.util.concurrent.RejectedExecutionException error) {
-            java.util.Arrays.fill(currentPassword, '\0');
-            java.util.Arrays.fill(newPassword, '\0');
-            java.util.Arrays.fill(confirmation, '\0');
+            clearPasswordInputs(passwords);
             pcChangePasswordButton.setEnabled(true);
             pcPowerStatus.setText("PC control is unavailable because the app is closing.");
             pcPowerStatus.setTextColor(WARNING);
@@ -2181,6 +2390,9 @@ public final class MainActivity extends Activity {
         disconnectButton.setEnabled(PhonePresenceService.isRunning()
                 || MirrorService.isSessionActive() || ConnectionStore.hasSavedConnection(this));
         disconnectButton.setAlpha(disconnectButton.isEnabled() ? 1f : 0.55f);
+        boolean hasSavedConnection = ConnectionStore.hasSavedConnection(this);
+        forgetConnectionButton.setEnabled(hasSavedConnection);
+        forgetConnectionButton.setAlpha(hasSavedConnection ? 1f : 0.55f);
         boolean cameraEnabled = getSharedPreferences(CAMERA_PREFERENCES, MODE_PRIVATE)
                 .getBoolean(CAMERA_REQUESTS_ENABLED, false);
         cameraAccessButton.setText(cameraEnabled
@@ -2313,7 +2525,7 @@ public final class MainActivity extends Activity {
         try {
             ConnectionStore.save(this, settings.host, settings.port, settings.pin);
             PhonePresenceService.start(
-                    this, settings.host, settings.port, settings.pin,
+                    this, settings.host, settings.pin,
                     getSharedPreferences(CAMERA_PREFERENCES, MODE_PRIVATE)
                             .getBoolean(CAMERA_REQUESTS_ENABLED, false)
             );
@@ -2325,25 +2537,39 @@ public final class MainActivity extends Activity {
     }
 
     private void disconnectFromComputer() {
-        RuntimeException clearFailure = null;
-        try {
-            ConnectionStore.clear(this);
-        } catch (RuntimeException error) {
-            clearFailure = error;
-        }
-        pcRemoteSessionPin = null;
-        if (pcRemotePinInput != null) {
-            pcRemotePinInput.setText("");
-        }
         stopPcScreen();
         if (MirrorService.isSessionActive()) {
             MirrorService.requestStop(this);
         }
         PhonePresenceService.disconnect(this);
         refreshSessionState();
-        setStatus(clearFailure == null
-                ? "Disconnected. Saved PC details were cleared."
-                : "Disconnected, but saved PC details could not be cleared.", clearFailure == null);
+        setStatus("Disconnected. Saved PC pairing is kept; tap Connect to reconnect.", true);
+    }
+
+    private void confirmForgetComputer() {
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("Forget saved PC?")
+                .setMessage(
+                        "This disconnects the phone and erases the saved address and PIN. "
+                                + "You will need to enter them again to reconnect."
+                )
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Forget PC", (dialog, which) -> forgetComputer())
+                .show();
+    }
+
+    private void forgetComputer() {
+        pcRemoteSessionPin = null;
+        if (pcRemotePinInput != null) {
+            pcRemotePinInput.setText("");
+        }
+        getPreferences(MODE_PRIVATE).edit().remove("pc_tls_fingerprint").apply();
+        stopPcScreen();
+        if (MirrorService.isSessionActive()) {
+            MirrorService.requestStop(this);
+        }
+        PhonePresenceService.forget(this);
+        refreshSessionState();
     }
 
     private ConnectionSettings readConnectionSettings() {

@@ -10,6 +10,7 @@ import pty
 import re
 import secrets
 import select
+import signal
 import shutil
 import ssl
 import stat
@@ -690,7 +691,20 @@ class PcRemoteHandler(http.server.BaseHTTPRequestHandler):
         raise ValueError("Unsupported PC action.")
 
     @staticmethod
-    def read_passwd_prompt(master_fd, process, prompts, timeout=15):
+    def poll_passwd_process(child_pid, child_state):
+        if child_state[0] is not None:
+            return child_state[0]
+        try:
+            waited_pid, status = os.waitpid(child_pid, os.WNOHANG)
+        except ChildProcessError:
+            return child_state[0]
+        if waited_pid:
+            child_state[0] = status
+        return child_state[0]
+
+    @staticmethod
+    def read_passwd_prompt(
+            master_fd, child_pid, child_state, prompts, stage, timeout=15):
         output = bytearray()
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
@@ -698,7 +712,7 @@ class PcRemoteHandler(http.server.BaseHTTPRequestHandler):
             for prompt in prompts:
                 if prompt in lowered:
                     return prompt
-            if process.poll() is not None:
+            if PcRemoteHandler.poll_passwd_process(child_pid, child_state) is not None:
                 return None
             readable, _, _ = select.select(
                 [master_fd], [], [], min(0.25, deadline - time.monotonic())
@@ -714,7 +728,7 @@ class PcRemoteHandler(http.server.BaseHTTPRequestHandler):
             output.extend(chunk)
             if len(output) > 8192:
                 del output[:-4096]
-        raise RuntimeError("Linux password change timed out.")
+        raise RuntimeError(f"Linux password change timed out {stage}.")
 
     @staticmethod
     def change_account_password(request):
@@ -738,40 +752,48 @@ class PcRemoteHandler(http.server.BaseHTTPRequestHandler):
             passwd = shutil.which("passwd")
             if passwd is None:
                 raise RuntimeError("The Linux passwd utility is not installed.")
-            master_fd, slave_fd = pty.openpty()
-            process = None
+            child_pid = None
+            master_fd = None
+            child_state = [None]
             try:
-                environment = os.environ.copy()
-                environment["LC_ALL"] = "C"
-                environment["LANG"] = "C"
-                process = subprocess.Popen(
-                    [passwd],
-                    stdin=slave_fd,
-                    stdout=slave_fd,
-                    stderr=slave_fd,
-                    close_fds=True,
-                    start_new_session=True,
-                    env=environment,
-                )
-                os.close(slave_fd)
-                slave_fd = -1
+                child_pid, master_fd = pty.fork()
+                if child_pid == 0:
+                    try:
+                        environment = os.environ.copy()
+                        environment["LC_ALL"] = "C"
+                        environment["LANG"] = "C"
+                        os.execve(passwd, [passwd], environment)
+                    except OSError:
+                        os._exit(127)
                 prompt = PcRemoteHandler.read_passwd_prompt(
-                    master_fd, process, (b"current password:", b"new password:")
+                    master_fd,
+                    child_pid,
+                    child_state,
+                    (b"current password:", b"new password:"),
+                    "waiting for the current-password prompt",
                 )
                 if prompt == b"current password:":
                     os.write(master_fd, current_password.encode("utf-8") + b"\n")
                     prompt = PcRemoteHandler.read_passwd_prompt(
                         master_fd,
-                        process,
+                        child_pid,
+                        child_state,
                         (
                             b"new password:",
                             b"current password:",
                             b"authentication failure",
                             b"authentication token manipulation error",
                         ),
+                        "checking the current password",
                     )
                     if prompt == b"current password:":
                         raise RuntimeError("Linux rejected the current password.")
+                    if prompt in (
+                            b"authentication failure",
+                            b"authentication token manipulation error"):
+                        raise RuntimeError(
+                            "Linux rejected the current password. Check it and try again."
+                        )
                 if prompt != b"new password:":
                     raise RuntimeError(
                         "Linux could not start the password change. Check the current "
@@ -781,12 +803,14 @@ class PcRemoteHandler(http.server.BaseHTTPRequestHandler):
                 os.write(master_fd, new_password.encode("utf-8") + b"\n")
                 prompt = PcRemoteHandler.read_passwd_prompt(
                     master_fd,
-                    process,
+                    child_pid,
+                    child_state,
                     (
                         b"retype new password:",
                         b"new password:",
                         b"authentication token manipulation error",
                     ),
+                    "waiting for the new-password confirmation prompt",
                 )
                 if prompt == b"new password:":
                     raise RuntimeError(
@@ -796,10 +820,35 @@ class PcRemoteHandler(http.server.BaseHTTPRequestHandler):
                     raise RuntimeError("Linux could not continue the password change.")
 
                 os.write(master_fd, confirmation.encode("utf-8") + b"\n")
-                try:
-                    exit_code = process.wait(timeout=15)
-                except subprocess.TimeoutExpired as error:
-                    raise RuntimeError("Linux password change timed out.") from error
+                deadline = time.monotonic() + 60
+                completion_output = bytearray()
+                while (PcRemoteHandler.poll_passwd_process(child_pid, child_state) is None
+                        and time.monotonic() < deadline):
+                    readable, _, _ = select.select(
+                        [master_fd], [], [], min(0.25, deadline - time.monotonic())
+                    )
+                    if readable:
+                        try:
+                            completion_output.extend(os.read(master_fd, 4096))
+                        except OSError:
+                            pass
+                if child_state[0] is None:
+                    raise RuntimeError(
+                        "Linux password change timed out while checking the confirmation."
+                    )
+                final_output = bytes(completion_output).lower()
+                if b"retype new password:" in final_output:
+                    raise RuntimeError(
+                        "Linux asked to confirm the new password again. "
+                        "Check that both new-password entries match."
+                    )
+                if (b"authentication token manipulation error" in final_output
+                        or b"password unchanged" in final_output):
+                    raise RuntimeError(
+                        "Linux could not apply the new password. Check the current "
+                        "password and Linux password policy."
+                    )
+                exit_code = os.waitstatus_to_exitcode(child_state[0])
                 if exit_code != 0:
                     raise RuntimeError(
                         "Linux did not change the password. Check the current password "
@@ -807,16 +856,27 @@ class PcRemoteHandler(http.server.BaseHTTPRequestHandler):
                     )
                 return "Linux changed the account password."
             finally:
-                if slave_fd >= 0:
-                    os.close(slave_fd)
-                os.close(master_fd)
-                if process is not None and process.poll() is None:
-                    process.terminate()
+                if master_fd is not None:
+                    os.close(master_fd)
+                if child_pid is not None and child_pid > 0 and child_state[0] is None:
                     try:
-                        process.wait(timeout=2)
-                    except subprocess.TimeoutExpired:
-                        process.kill()
-                        process.wait()
+                        os.kill(child_pid, signal.SIGTERM)
+                    except ProcessLookupError:
+                        pass
+                    deadline = time.monotonic() + 2
+                    while (PcRemoteHandler.poll_passwd_process(
+                            child_pid, child_state) is None
+                            and time.monotonic() < deadline):
+                        time.sleep(0.05)
+                    if child_state[0] is None:
+                        try:
+                            os.kill(child_pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                        try:
+                            _waited_pid, child_state[0] = os.waitpid(child_pid, 0)
+                        except ChildProcessError:
+                            pass
         finally:
             for key in ("current_password", "new_password", "confirm_password"):
                 request[key] = ""

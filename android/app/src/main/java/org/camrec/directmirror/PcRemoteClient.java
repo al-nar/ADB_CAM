@@ -129,7 +129,7 @@ final class PcRemoteClient {
             request.put("confirm_password", new String(confirmation));
             return sendJson(
                     host, fingerprint, pin, "/v1/password/change", request,
-                    (int) TimeUnit.SECONDS.toMillis(65)
+                    (int) TimeUnit.SECONDS.toMillis(75)
             )
                     .optString("message", "Linux changed the account password.");
         } finally {

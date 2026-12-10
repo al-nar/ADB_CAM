@@ -41,15 +41,24 @@ PENDING_CAMERA_REQUESTS = {}
 PENDING_FILE_REQUESTS = {}
 PENDING_FILE_TRANSFERS = {}
 RECORDER_ACTIONS = {
-    "start": ("start",),
     "pause": ("pause",),
-    "stop": ("stop",),
     "rotate": ("rotate",),
     "switch": ("switch",),
     "layout": ("layout",),
     "zoom_in": ("zoom", "in"),
     "zoom_out": ("zoom", "out"),
     "zoom_reset": ("zoom", "reset"),
+}
+RECORDER_START_OPTIONS = {
+    "start_phone_circle": ("phone", "circle"),
+    "start_phone_fullscreen": ("phone", "fullscreen"),
+    "start_pc_circle": ("pc", "circle"),
+    "start_pc_fullscreen": ("pc", "fullscreen"),
+    "start_none": ("none", ""),
+}
+RECORDER_STOP_OPTIONS = {
+    "stop_save": "save",
+    "stop_discard": "discard",
 }
 
 
@@ -266,7 +275,7 @@ def handle_presence_connection(connection, address, pin):
             elif message.startswith(b"RECORDER_ACTION "):
                 parts = message.decode("ascii", "replace").strip().split(" ", 1)
                 if len(parts) == 2:
-                    run_recorder_action(parts[1], model)
+                    run_recorder_action(parts[1], model, device_id)
             elif message.startswith(b"FILE_RESPONSE "):
                 parts = message.decode("ascii", "replace").strip().split(" ", 2)
                 if len(parts) == 3:
@@ -292,8 +301,27 @@ def handle_presence_connection(connection, address, pin):
             print(f"Phone disconnected from standby ({address[0]}).", flush=True)
 
 
-def run_recorder_action(action, model):
+def run_recorder_action(action, model, device_id):
     arguments = RECORDER_ACTIONS.get(action)
+    environment = {**os.environ, "CAMREC_REMOTE_ACTION": "1"}
+    if action in RECORDER_START_OPTIONS:
+        source, layout = RECORDER_START_OPTIONS[action]
+        arguments = ("start",)
+        environment["CAMREC_REMOTE_SOURCE"] = source
+        environment["CAMREC_REMOTE_LAYOUT"] = layout
+        if source == "phone":
+            if (
+                not isinstance(device_id, str)
+                or len(device_id) != 32
+                or any(char not in "0123456789abcdef" for char in device_id)
+            ):
+                print("Ignored phone-camera recording request without a device ID.",
+                      file=sys.stderr)
+                return
+            environment["CAMREC_REMOTE_DEVICE_ID"] = device_id
+    elif action in RECORDER_STOP_OPTIONS:
+        arguments = ("stop",)
+        environment["CAMREC_REMOTE_STOP_MODE"] = RECORDER_STOP_OPTIONS[action]
     if arguments is None:
         print(f"Ignored unsupported recorder action from {model}: {action!r}", file=sys.stderr)
         return
@@ -314,7 +342,7 @@ def run_recorder_action(action, model):
         with log_path.open("a", encoding="utf-8") as log:
             subprocess.Popen(
                 [recorder, *arguments],
-                env={**os.environ, "CAMREC_REMOTE_ACTION": "1"},
+                env=environment,
                 stdin=subprocess.DEVNULL,
                 stdout=log,
                 stderr=subprocess.STDOUT,

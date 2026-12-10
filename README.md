@@ -41,6 +41,8 @@ the APK with `android/build-apk.sh` only when changing Android app source. Run
 `adb-cam mirror`; it prints the computer IP address, receiver port, a
 one-time six-digit PIN, and an APK download URL. Install **CAM_REC Direct
 Mirror**, enter the printed IP, port, and PIN, then tap **Connect in standby**.
+Use the mirror port (`28743`) in the app; standby pairing automatically uses
+port `28745`.
 The phone remains connected without sharing its display; tap **Start mirroring**
 when you want to share, then approve Android's screen-capture prompt. On the
 same Wi-Fi, use the local IP. For different networks,
@@ -61,8 +63,11 @@ accessible.
 
 The Android app validates the PC address, port, and PIN. It remembers the
 connection with Android Keystore encryption and reconnects after network drops,
-app restarts, or phone reboots. Tap **Disconnect** to clear it. Screen sharing
-is separate and always requires approval.
+app restarts, or phone reboots. Enter the PC PIN once; it is reused until you
+choose **Forget saved PC**, which clears the saved pairing. **Disconnect**
+only ends the current session; the saved address and PIN remain available for
+the next **Connect**. Screen sharing is separate and Android may require
+approval whenever sharing is started.
 
 The Android app groups its controls into Home, Screen, Camera, Files, Apps, and
 Power tabs. Existing phone-to-PC mirroring, phone-camera sharing, and shared
@@ -75,10 +80,11 @@ the pinned TLS connection, never saved by CAM_REC, and failed attempts are
 rate-limited. Screen unlock requires the normal Linux authentication prompt.
 Power can also suspend, reboot, and open a PC terminal running `passwd`; enter
 the current and new password in that terminal if using an older phone app. The
-phone's **Change password** form sends the current password and the new password
-twice over the pinned TLS connection; the PC runs `passwd`, which verifies the
-current password and applies Linux password policy. The entries are cleared
-after submission and are not saved.
+phone's **Change password** flow asks for the current password, new password,
+and confirmation in sequence, like `passwd`; it sends them over the pinned TLS
+connection, and the PC runs `passwd` to verify the current password and apply
+Linux password policy. The entries are cleared after submission and are not
+saved.
 Apps provides fixed system,
 disk, network, and CAM_REC diagnostics; it does not accept arbitrary commands.
 PC file
@@ -234,9 +240,18 @@ restarts without changing either saved PIN; the Android connection and live
 PC screen retry automatically. No re-pairing is needed.
 
 The Android connected-mode service reconnects after network drops, app restarts,
-and phone reboots. Tap **Disconnect** to stop and erase the saved pairing.
+and phone reboots. Tap **Disconnect** to pause the connection while keeping its
+saved pairing; tap **Connect** to resume it. Choose **Forget saved PC** to stop
+the connection and erase the saved pairing.
 Android force-stop and battery restrictions can still interrupt it. Screen
-sharing starts only after **Start mirroring** and Android approval.
+sharing starts only after **Start mirroring** and Android approval; the saved
+pairing PIN is reused automatically for mirror connections and retries.
+
+The Android **Camera** tab's PC recorder asks before starting. Choose the
+connected phone camera, PC camera, or no camera overlay, then choose circle or
+fullscreen layout. When stopping, choose **Stop and save**, **Discard**, or
+**Keep recording**. Saving opens the file picker on the PC to choose the
+destination.
 
 Phone navigation and keyboard control use a separate Android Accessibility
 service. Enable or disable **CAM_REC phone controls** in Android **Settings >

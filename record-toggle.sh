@@ -1172,7 +1172,9 @@ start)
         unbind_hotkeys
     fi
 
-    python3 "$UI" confirm_start || exit 0
+    if [ "${CAMREC_REMOTE_ACTION:-0}" != "1" ]; then
+        python3 "$UI" confirm_start || exit 0
+    fi
 
     setup_audio
 
@@ -1182,7 +1184,44 @@ start)
     CAM_FACING=pc
     CAM_ROTATE_DEFAULT=0
     PHONE_OK=0
-    if select_phone_camera; then
+    if [ "${CAMREC_REMOTE_ACTION:-0}" = "1" ]; then
+        case "${CAMREC_REMOTE_SOURCE:-}" in
+            phone)
+                PHONE_SOURCE=camrec
+                PHONE_SERIAL=${CAMREC_REMOTE_DEVICE_ID:-}
+                if [[ ! $PHONE_SERIAL =~ ^[0-9a-f]{32}$ ]]; then
+                    ui_error "The selected phone camera is no longer connected."
+                    release_audio
+                    exit 1
+                fi
+                if start_camrec_phone_cam "$PHONE_SERIAL"; then
+                    PHONE_OK=1
+                else
+                    err=$(tail -n 8 "$CAMREC_LOG" 2>/dev/null)
+                    ui_error "Phone camera failed to start:"$'\n'"${err:-Check the phone connection and camera permission.}"$'\n\n'"Log: $CAMREC_LOG"
+                    release_audio
+                    exit 1
+                fi
+                ;;
+            pc)
+                if [ -e /dev/video0 ]; then
+                    CAM_DEVICE="/dev/video0"
+                    free_camera "$CAM_DEVICE"
+                else
+                    ui_error "No PC camera is available at /dev/video0."
+                    release_audio
+                    exit 1
+                fi
+                ;;
+            none)
+                ;;
+            *)
+                ui_error "The phone sent an invalid camera source."
+                release_audio
+                exit 1
+                ;;
+        esac
+    elif select_phone_camera; then
         if [ "$PHONE_SOURCE" = "net" ]; then
             if start_net_cam "$NET_URL"; then
                 PHONE_OK=1
@@ -1222,13 +1261,16 @@ start)
             printf '%s\n' "${CAM_ROWS[@]}" > "$CAM_ROWS_FILE"
             echo "$PHONE_SERIAL|$PHONE_CAM_ID" > "$CAM_CUR_FILE"
         fi
-    elif [ -e /dev/video0 ]; then
+    elif [ "${CAMREC_REMOTE_ACTION:-0}" != "1" ] && [ -e /dev/video0 ]; then
         CAM_DEVICE="/dev/video0"
         free_camera "$CAM_DEVICE"    # take the PC camera over from other programs
         notify_brief "Using the PC camera" "Phone camera was not connected"
     fi
     if [ -n "$CAM_DEVICE" ] && [ -f "$CAM" ]; then
-        LAYOUT=$(choose_layout)    # circle overlay or fullscreen (asked each time)
+        case "${CAMREC_REMOTE_LAYOUT:-}" in
+            circle|fullscreen) LAYOUT=$CAMREC_REMOTE_LAYOUT ;;
+            *) LAYOUT=$(choose_layout) ;;
+        esac
         if ! launch_overlay "$LAYOUT"; then
             err=$(tail -n 8 "$CAM_LOG" 2>/dev/null)
             ui_error "Camera preview could not start:"$'\n'"${err:-The preview process exited during startup.}"$'\n\n'"Recording will continue without the camera overlay."
@@ -1315,7 +1357,11 @@ stop)
     rm -rf "$SEG_DIR"
     rm -f "$PID_FILE" "$SEG_FILE" "$AUDIO_FILE"
 
-    if python3 "$UI" confirm_save; then
+    REMOTE_STOP_MODE=${CAMREC_REMOTE_STOP_MODE:-}
+    if [ "$REMOTE_STOP_MODE" = "discard" ]; then
+        rm -f "$FINAL_TEMP"
+        notify_brief "Recording Discarded" "Temporary video deleted"
+    elif [ "$REMOTE_STOP_MODE" = "save" ] || python3 "$UI" confirm_save; then
         SAVE_PATH=$(python3 "$UI" save_dialog)
         if [ -n "$SAVE_PATH" ]; then
             SAVE_PATH="${SAVE_PATH/#\~/$HOME}"

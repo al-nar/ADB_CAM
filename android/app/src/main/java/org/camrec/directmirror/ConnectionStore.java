@@ -30,14 +30,17 @@ final class ConnectionStore {
 
     static void save(Context context, String host, int port, String pin) {
         try {
-            preferences(context).edit()
+            boolean saved = preferences(context).edit()
                     .putString(HOST_KEY, host)
                     .putInt(PORT_KEY, port)
                     .putString(PIN_KEY, encrypt(pin))
                     .remove(DRAFT_HOST_KEY)
                     .remove(DRAFT_PORT_KEY)
                     .remove(DRAFT_PIN_KEY)
-                    .apply();
+                    .commit();
+            if (!saved) {
+                throw new IllegalStateException("Could not write saved PC connection data.");
+            }
         } catch (Exception error) {
             throw new IllegalStateException("Could not securely remember this PC.", error);
         }
@@ -199,6 +202,25 @@ final class ConnectionStore {
             }
         } catch (Exception error) {
             throw new IllegalStateException("Could not clear the saved PC key.", error);
+        }
+    }
+
+    static void clearPhoneConnection(Context context) {
+        try {
+            if (!preferences(context).edit()
+                    .remove(HOST_KEY)
+                    .remove(PORT_KEY)
+                    .remove(PIN_KEY)
+                    .remove(DRAFT_HOST_KEY)
+                    .remove(DRAFT_PORT_KEY)
+                    .remove(DRAFT_PIN_KEY)
+                    .remove(REMOTE_PIN_KEY)
+                    .remove(REMOTE_DRAFT_PIN_KEY)
+                    .commit()) {
+                throw new IllegalStateException("Could not forget the saved phone pairing.");
+            }
+        } catch (RuntimeException error) {
+            throw new IllegalStateException("Could not forget the saved phone pairing.", error);
         }
     }
 

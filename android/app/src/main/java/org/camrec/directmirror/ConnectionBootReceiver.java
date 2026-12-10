@@ -17,7 +17,7 @@ public final class ConnectionBootReceiver extends BroadcastReceiver {
             ConnectionStore.Credentials credentials = ConnectionStore.load(context);
             if (credentials != null) {
                 PhonePresenceService.start(
-                        context, credentials.host, credentials.port, credentials.pin,
+                        context, credentials.host, credentials.pin,
                         context.getSharedPreferences(
                                 MainActivity.CAMERA_PREFERENCES, Context.MODE_PRIVATE
                         ).getBoolean(MainActivity.CAMERA_REQUESTS_ENABLED, false)
