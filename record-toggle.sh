@@ -374,21 +374,36 @@ CAM_CUR_FILE="$RUN_DIR/cam_current"     # serial|id of the camera in use
 # Starts the camera window. Uses CAM_DEVICE CAM_MIRROR CAM_FACING CAM_ROTATE_DEFAULT.
 # $1 = circle | fullscreen
 launch_overlay() {
+    local pid attempt i
     [ -n "$CAM_DEVICE" ] && [ -f "$CAM" ] || return 1
     printf '%s|%s|%s|%s|%s\n' \
         "$CAM_DEVICE" "$CAM_MIRROR" "$CAM_FACING" "$CAM_ROTATE_DEFAULT" "$1" > "$OVERLAY_STATE_FILE"
     mkdir -p "$(dirname "$LAYOUT_FILE")"
     printf '%s\n' "$1" > "$LAYOUT_FILE"
     : > "$CAM_LOG"
-    CAM_DEVICE="$CAM_DEVICE" CAM_MIRROR="$CAM_MIRROR" CAM_FACING="$CAM_FACING" CAM_LAYOUT="$1" \
-        CAM_ROTATE_DEFAULT="$CAM_ROTATE_DEFAULT" CAM_CMD_FILE="$CAM_CMD_FILE" \
-        python3 "$CAM" >>"$CAM_LOG" 2>&1 9>&- &
-    echo $! > "$CAM_PID_FILE"
-    sleep 0.5
-    if ! is_cam "$(cat "$CAM_PID_FILE" 2>/dev/null)"; then
-        rm -f "$CAM_PID_FILE"
-        return 1
-    fi
+    for attempt in 1 2 3; do
+        CAM_DEVICE="$CAM_DEVICE" CAM_MIRROR="$CAM_MIRROR" CAM_FACING="$CAM_FACING" CAM_LAYOUT="$1" \
+            CAM_ROTATE_DEFAULT="$CAM_ROTATE_DEFAULT" CAM_CMD_FILE="$CAM_CMD_FILE" \
+            python3 "$CAM" >>"$CAM_LOG" 2>&1 9>&- &
+        pid=$!
+        echo "$pid" > "$CAM_PID_FILE"
+        for i in $(seq 1 15); do
+            if grep -qx "CAMERA_FRAME_READY $pid" "$CAM_LOG" 2>/dev/null && is_cam "$pid"; then
+                return 0
+            fi
+            is_cam "$pid" || break
+            sleep 0.2
+        done
+        if is_cam "$pid"; then
+            kill "$pid" 2>/dev/null
+            wait "$pid" 2>/dev/null || true
+        fi
+        printf 'Camera preview did not receive a frame on startup attempt %s/3.\n' \
+            "$attempt" >>"$CAM_LOG"
+        sleep "$attempt"
+    done
+    rm -f "$CAM_PID_FILE"
+    return 1
 }
 
 # Closes only the camera window (the phone stream keeps running) and waits until it is gone.

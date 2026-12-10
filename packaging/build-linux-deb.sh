@@ -5,7 +5,7 @@ ROOT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 APP_DIR="$ROOT_DIR/build/share/CAM_REC-Mirror"
 PACKAGE_ROOT="$ROOT_DIR/build/deb-root"
 PACKAGE_DIR="$ROOT_DIR/build/packages"
-VERSION=${CAM_REC_DESKTOP_VERSION:-1.1.12}
+VERSION=${CAM_REC_DESKTOP_VERSION:-1.1.26}
 
 if [[ ! -x "$APP_DIR/CAM_REC-Mirror" ]]; then
     printf 'Build the Linux mirror bundle before creating its installer.\n' >&2
@@ -28,6 +28,7 @@ recorder_files=(
     adb-cam.sh
     circle-cam.py
     phone-camera-bridge.py
+    pc_remote.py
     mirror-viewer.py
     mirror_viewer.py
     phone-file-manager.py
@@ -62,7 +63,7 @@ Version: $VERSION
 Section: video
 Priority: optional
 Architecture: amd64
-Depends: ffmpeg, python3, python3-tk, python3-gi, python3-cairo, gir1.2-gtk-3.0, gir1.2-gstreamer-1.0, gstreamer1.0-tools, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-plugins-bad, gstreamer1.0-libav, x11-xserver-utils, xfconf, libgtk-3-0, libglib2.0-0, libgstreamer1.0-0, libgstreamer-plugins-base1.0-0, libx11-6, libxext6, libxrender1, libxfixes3, libxcb1, libxkbcommon0, libfontconfig1, adwaita-icon-theme
+Depends: ffmpeg, xdotool, openssl, python3, python3-tk, python3-gi, python3-cairo, gir1.2-gtk-3.0, gir1.2-gstreamer-1.0, gstreamer1.0-tools, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-plugins-bad, gstreamer1.0-libav, x11-xserver-utils, xfconf, libgtk-3-0, libglib2.0-0, libgstreamer1.0-0, libgstreamer-plugins-base1.0-0, libx11-6, libxext6, libxrender1, libxfixes3, libxcb1, libxkbcommon0, libfontconfig1, adwaita-icon-theme
 Recommends: adb, scrcpy
 Maintainer: CAM_REC
 Description: Linux desktop recording and Android phone mirroring
@@ -120,7 +121,7 @@ If the XFCE shortcut could not be configured during installation, run:
   cam-rec-setup-shortcut
 
 Launch CAM_REC Phone Mirror from the applications menu. It prints the
-computer address, port, and temporary pairing PIN. Enter these in the Android
+computer address, port, and saved pairing PIN. Enter these in the Android
 companion app and approve Android screen sharing.
 
 For phone-camera streaming without ADB, grant Camera permission and enable
@@ -134,6 +135,10 @@ the Android CAM_REC app, then connect the phone in standby. Launch
 and 28747 through the computer firewall. Android's folder picker grants access
 only to the selected shared folder; private app data and protected system files
 are not accessible.
+
+On Linux X11, the Android Screen tab can view and control the PC desktop over
+TLS on TCP port 28748. Verify the SHA-256 certificate fingerprint printed by
+the receiver on the phone before starting the live view.
 
 The recorder writes videos under ~/Videos by default.
 EOF

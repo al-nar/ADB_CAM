@@ -23,6 +23,7 @@ DEFAULT_PORT = 28743
 APK_PORT = 28744
 PRESENCE_PORT = 28745
 FILE_TRANSFER_PORT = 28747
+PC_REMOTE_PORT = 28748
 TAILSCALE_NETWORK = ipaddress.ip_network("100.64.0.0/10")
 APP_NAME = "CAM_REC phone mirror"
 APK_NAME = "direct-mirror.apk"
@@ -33,6 +34,8 @@ CAMERA_CONTROL_SOCKET = os.environ.get(
     ) / "camrec-camera.sock"),
 )
 PRESENCE_LOCK = threading.Lock()
+PAIR_AUTH_LOCK = threading.Lock()
+PAIR_AUTH_FAILURES = {}
 PRESENCE_DEVICES = {}
 PENDING_CAMERA_REQUESTS = {}
 PENDING_FILE_REQUESTS = {}
@@ -50,6 +53,28 @@ RECORDER_ACTIONS = {
 }
 
 
+def pair_attempt_allowed(address):
+    with PAIR_AUTH_LOCK:
+        failures, locked_until = PAIR_AUTH_FAILURES.get(address, (0, 0.0))
+        return time.monotonic() >= locked_until
+
+
+def record_pair_failure(address):
+    now = time.monotonic()
+    with PAIR_AUTH_LOCK:
+        failures, locked_until = PAIR_AUTH_FAILURES.get(address, (0, 0.0))
+        failures += 1
+        PAIR_AUTH_FAILURES[address] = (
+            0 if failures >= 5 else failures,
+            now + 300 if failures >= 5 else locked_until,
+        )
+
+
+def clear_pair_failures(address):
+    with PAIR_AUTH_LOCK:
+        PAIR_AUTH_FAILURES.pop(address, None)
+
+
 def open_mirror_window(connection, reconnect_acceptor=None):
     from mirror_viewer import show_mirror
 
@@ -57,6 +82,8 @@ def open_mirror_window(connection, reconnect_acceptor=None):
 
 
 def pair_connection(connection, address, pin):
+    if not pair_attempt_allowed(address[0]):
+        return False
     try:
         connection.settimeout(8)
         handshake = b""
@@ -67,10 +94,12 @@ def pair_connection(connection, address, pin):
             handshake += data
         expected = f"CAMREC/1 {pin}\n".encode("ascii")
         if not secrets.compare_digest(handshake, expected):
+            record_pair_failure(address[0])
             response = b"ERR PIN\n" if handshake.startswith(b"CAMREC/1 ") else b"ERR PROTOCOL\n"
             connection.sendall(response)
             print(f"Rejected an unpaired connection from {address[0]}.")
             return False
+        clear_pair_failures(address[0])
         connection.sendall(b"OK\n")
         connection.settimeout(None)
         return True
@@ -175,6 +204,9 @@ def handle_presence_connection(connection, address, pin):
     writer_lock = threading.Lock()
     try:
         connection.settimeout(10)
+        if not pair_attempt_allowed(address[0]):
+            connection.sendall(b"ERR LOCKED\n")
+            return
         handshake = bytearray()
         while not handshake.endswith(b"\n") and len(handshake) <= 256:
             data = connection.recv(1)
@@ -188,8 +220,10 @@ def handle_presence_connection(connection, address, pin):
             or parts[0] != b"CAMREC-PRESENCE/1"
             or not secrets.compare_digest(parts[1], pin.encode("ascii"))
         ):
+            record_pair_failure(address[0])
             connection.sendall(b"ERR PAIRING\n")
             return
+        clear_pair_failures(address[0])
         model = base64.b64decode(parts[2], validate=True).decode("utf-8").strip()
         if not model or any(ord(char) < 32 for char in model):
             connection.sendall(b"ERR DEVICE\n")
@@ -650,7 +684,13 @@ def main():
         print(f"GTK 3 and GStreamer are required for mirroring: {error}", file=sys.stderr)
         return 1
 
-    pin = f"{secrets.randbelow(1_000_000):06d}"
+    try:
+        from pc_remote import get_or_create_pin
+
+        pin = get_or_create_pin("phone-pairing.pin")
+    except (OSError, RuntimeError) as error:
+        print(f"Could not load the saved phone pairing PIN: {error}", file=sys.stderr)
+        return 1
     addresses = local_ipv4_addresses()
     if not addresses:
         print("No local IPv4 address found. Connect the phone and computer to a local network first.", file=sys.stderr)
@@ -679,6 +719,17 @@ def main():
         presence_server.close()
         print(error, file=sys.stderr)
         return 1
+    try:
+        from pc_remote import get_or_create_pin, start_server as start_pc_remote_server
+
+        pc_remote_pin = get_or_create_pin("pc-remote.pin")
+        pc_remote_server = start_pc_remote_server(pc_remote_pin)
+    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+        server.close()
+        presence_server.close()
+        transfer_server.server_close()
+        print(f"Could not start the secure PC remote service: {error}", file=sys.stderr)
+        return 1
 
     print("CAM_REC direct phone mirror is waiting.")
     tailnet_addresses = [
@@ -700,6 +751,9 @@ def main():
     print(f"Port: {args.port}")
     print(f"Standby connection port: {PRESENCE_PORT}")
     print(f"Shared-file transfer port: {FILE_TRANSFER_PORT}")
+    print(f"Secure PC remote port: {PC_REMOTE_PORT}")
+    print(f"PC remote TLS certificate SHA-256: {pc_remote_server.fingerprint}")
+    print(f"PC remote session PIN: {pc_remote_pin}")
     print(f"Pairing PIN: {pin}")
     apk_path = pathlib.Path(__file__).with_name(APK_NAME)
     apk_server = start_apk_server(apk_path)
@@ -719,6 +773,8 @@ def main():
         camera_control = camera_control_server()
     except OSError as error:
         server.close()
+        pc_remote_server.shutdown()
+        pc_remote_server.server_close()
         presence_stop.set()
         presence_server.close()
         transfer_server.server_close()

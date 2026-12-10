@@ -84,6 +84,7 @@ class CircleCam(Gtk.Window):
         super().__init__(type=Gtk.WindowType.TOPLEVEL)
         self.size = size
         self.surface = None
+        self.reported_first_frame = False
         self.resizing = False
         self.quitting = False
         self.rotation = load_rotation()
@@ -228,6 +229,9 @@ class CircleCam(Gtk.Window):
                     data, cairo.FORMAT_RGB24, w, h, w * 4
                 )
                 buf.unmap(mapinfo)
+                if not self.reported_first_frame:
+                    self.reported_first_frame = True
+                    print(f"CAMERA_FRAME_READY {os.getpid()}", flush=True)
                 GLib.idle_add(self.darea.queue_draw)
         return Gst.FlowReturn.OK
 

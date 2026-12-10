@@ -11,7 +11,7 @@ if [[ "$(uname -s)" != Linux ]]; then
 fi
 
 missing=()
-for command in ffmpeg python3 xrandr; do
+for command in ffmpeg python3 xrandr xdotool openssl; do
     if ! command -v "$command" >/dev/null 2>&1; then
         if [[ "$command" == xrandr ]] && command -v xdpyinfo >/dev/null 2>&1; then
             continue
@@ -40,8 +40,8 @@ if command -v ffmpeg >/dev/null 2>&1; then
 fi
 if (( ${#missing[@]} > 0 )); then
     printf 'Missing required dependencies: %s\n' "${missing[*]}" >&2
-    printf 'Install FFmpeg, Python 3 with Tkinter, and xrandr (or xdpyinfo), then rerun this installer.\n' >&2
-    printf 'Common package names: Debian/Ubuntu: ffmpeg python3-tk python3-gi python3-cairo gir1.2-gtk-3.0 gir1.2-gstreamer-1.0 gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav x11-xserver-utils; Fedora: ffmpeg python3-tkinter python3-gobject gtk3 gstreamer1 gstreamer1-plugins-base gstreamer1-plugins-good gstreamer1-plugins-bad gstreamer1-libav xrandr; Arch: ffmpeg tk python-gobject gtk3 gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav xorg-xrandr.\n' >&2
+    printf 'Install FFmpeg, xdotool, OpenSSL, Python 3 with Tkinter, and xrandr (or xdpyinfo), then rerun this installer.\n' >&2
+    printf 'Common package names: Debian/Ubuntu: ffmpeg xdotool openssl python3-tk python3-gi python3-cairo gir1.2-gtk-3.0 gir1.2-gstreamer-1.0 gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav x11-xserver-utils; Fedora: ffmpeg xdotool openssl python3-tkinter python3-gobject gtk3 gstreamer1 gstreamer1-plugins-base gstreamer1-plugins-good gstreamer1-plugins-bad gstreamer1-libav xrandr; Arch: ffmpeg xdotool openssl tk python-gobject gtk3 gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav xorg-xrandr.\n' >&2
     exit 1
 fi
 
@@ -64,6 +64,7 @@ files=(
     rec-dialog.py
     circle-cam.py
     phone-camera-bridge.py
+    pc_remote.py
     phone-file-manager.py
     phone-mirror.py
     mirror-viewer.py

@@ -1,0 +1,894 @@
+#!/usr/bin/env python3
+import hashlib
+import http.server
+import configparser
+import json
+import os
+import pathlib
+import platform
+import pty
+import re
+import secrets
+import select
+import shutil
+import ssl
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+
+PORT = 28748
+MAX_REQUEST = 16_384
+KEYS = {
+    "BACKSPACE": "BackSpace",
+    "DELETE": "Delete",
+    "ENTER": "Return",
+    "ESCAPE": "Escape",
+    "TAB": "Tab",
+    "UP": "Up",
+    "DOWN": "Down",
+    "LEFT": "Left",
+    "RIGHT": "Right",
+    "HOME": "Home",
+    "END": "End",
+    "PAGE_UP": "Prior",
+    "PAGE_DOWN": "Next",
+}
+
+
+def get_or_create_pin(filename):
+    if filename not in ("phone-pairing.pin", "pc-remote.pin"):
+        raise ValueError("Unsupported pairing PIN file.")
+    config_root = pathlib.Path(
+        os.environ.get("XDG_CONFIG_HOME", pathlib.Path.home() / ".config")
+    )
+    directory = config_root / "cam-rec-mirror" / "remote"
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if directory.is_symlink() or directory.stat().st_uid != os.getuid():
+        raise OSError("The remote-control settings folder is not owned by this user.")
+    directory.chmod(0o700)
+    path = directory / filename
+
+    def read_existing():
+        metadata = path.lstat()
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.getuid():
+            raise OSError("The saved pairing PIN file is not a trusted regular file.")
+        if metadata.st_mode & 0o077:
+            path.chmod(0o600)
+        value = path.read_text(encoding="ascii").strip()
+        if not re.fullmatch(r"[0-9]{6}", value):
+            raise OSError("The saved pairing PIN file is invalid.")
+        return value
+
+    try:
+        return read_existing()
+    except FileNotFoundError:
+        value = f"{secrets.randbelow(1_000_000):06d}"
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+        if hasattr(os, "O_NOFOLLOW"):
+            flags |= os.O_NOFOLLOW
+        try:
+            descriptor = os.open(path, flags, 0o600)
+        except FileExistsError:
+            return read_existing()
+        try:
+            with os.fdopen(descriptor, "w", encoding="ascii") as output:
+                output.write(value + "\n")
+                output.flush()
+                os.fsync(output.fileno())
+        except BaseException:
+            path.unlink(missing_ok=True)
+            raise
+        return value
+
+
+def certificate_files():
+    directory = pathlib.Path(
+        os.environ.get("XDG_CONFIG_HOME", pathlib.Path.home() / ".config")
+    ) / "cam-rec-mirror" / "remote"
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if directory.stat().st_uid != os.getuid():
+        raise OSError("The remote-control certificate folder is not owned by this user.")
+    directory.chmod(0o700)
+    certificate = directory / "server.crt"
+    private_key = directory / "server.key"
+    if not certificate.exists() or not private_key.exists():
+        with tempfile.TemporaryDirectory(dir=directory) as temporary:
+            temporary_cert = pathlib.Path(temporary) / "server.crt"
+            temporary_key = pathlib.Path(temporary) / "server.key"
+            subprocess.run(
+                [
+                    "openssl", "req", "-x509", "-newkey", "rsa:2048",
+                    "-nodes", "-days", "3650", "-subj", "/CN=CAM_REC-PC",
+                    "-keyout", str(temporary_key), "-out", str(temporary_cert),
+                ],
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                timeout=20,
+            )
+            os.chmod(temporary_key, 0o600)
+            os.replace(temporary_key, private_key)
+            os.replace(temporary_cert, certificate)
+    os.chmod(private_key, 0o600)
+    digest = subprocess.run(
+        ["openssl", "x509", "-in", str(certificate), "-outform", "DER"],
+        check=True,
+        capture_output=True,
+        timeout=5,
+    ).stdout
+    fingerprint = hashlib.sha256(digest).hexdigest()
+    return certificate, private_key, fingerprint
+
+
+def screen_size():
+    result = subprocess.run(
+        ["xrandr", "--current"],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=3,
+    )
+    match = re.search(r"current\s+(\d+)\s+x\s+(\d+)", result.stdout)
+    if not match:
+        raise RuntimeError("Could not determine the PC desktop dimensions.")
+    return int(match.group(1)), int(match.group(2))
+
+
+class PcRemoteServer(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(self, pin, host="0.0.0.0"):
+        certificate, private_key, self.fingerprint = certificate_files()
+        self.pin = pin
+        self.auth_lock = threading.Lock()
+        self.auth_failures = {}
+        self.unlock_lock = threading.Lock()
+        self.unlock_failures = {}
+        self.screen_lock = threading.Lock()
+        super().__init__((host, PORT), PcRemoteHandler)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        context.load_cert_chain(str(certificate), str(private_key))
+        self.socket = context.wrap_socket(self.socket, server_side=True)
+
+
+class PcRemoteHandler(http.server.BaseHTTPRequestHandler):
+    server: PcRemoteServer
+
+    def log_message(self, _format, *_args):
+        return
+
+    def send_json(self, status, value):
+        body = json.dumps(value, separators=(",", ":")).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        if self.path == "/v1/apps":
+            if not self.authorized():
+                return
+            try:
+                self.send_json(200, {"apps": self.list_desktop_apps()})
+            except (OSError, RuntimeError) as error:
+                self.send_json(503, {"error": str(error)})
+            return
+        if self.path == "/v1/windows":
+            if not self.authorized():
+                return
+            try:
+                self.send_json(200, {"windows": self.list_desktop_windows()})
+            except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+                self.send_json(503, {"error": str(error)})
+            return
+        if self.path != "/v1/screen-stream":
+            self.send_error(404)
+            return
+        if not self.authorized():
+            return
+        if not self.server.screen_lock.acquire(blocking=False):
+            self.send_json(429, {"error": "A PC screen stream is already active."})
+            return
+        capture = None
+        headers_sent = False
+        try:
+            width, height = screen_size()
+            display = os.environ.get("DISPLAY", ":0")
+            capture = subprocess.Popen(
+                [
+                    "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
+                    "-f", "x11grab", "-framerate", "8",
+                    "-video_size", f"{width}x{height}",
+                    "-i", f"{display}+0,0", "-vf", "scale=1280:-2",
+                    "-q:v", "7", "-f", "image2pipe", "-vcodec", "mjpeg",
+                    "pipe:1",
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+            )
+            frame = self.read_jpeg_frame(capture.stdout)
+            self.send_response(200)
+            self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            headers_sent = True
+            while True:
+                self.wfile.write(
+                    b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                    + str(len(frame)).encode("ascii")
+                    + b"\r\n\r\n" + frame + b"\r\n"
+                )
+                self.wfile.flush()
+                frame = self.read_jpeg_frame(capture.stdout)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+            if headers_sent:
+                print(f"PC screen stream ended: {error}", file=sys.stderr)
+            else:
+                self.send_json(503, {"error": str(error)})
+        finally:
+            if capture is not None and capture.poll() is None:
+                capture.terminate()
+                try:
+                    capture.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    capture.kill()
+                    capture.wait()
+            if capture is not None:
+                if capture.stdout:
+                    capture.stdout.close()
+            self.server.screen_lock.release()
+
+    @staticmethod
+    def read_jpeg_frame(stream):
+        data = bytearray()
+        while True:
+            chunk = stream.read1(16_384)
+            if not chunk:
+                raise RuntimeError("The PC screen capture stream ended.")
+            data.extend(chunk)
+            start = data.find(b"\xff\xd8")
+            if start < 0:
+                if len(data) > 1:
+                    del data[:-1]
+                continue
+            end = data.find(b"\xff\xd9", start + 2)
+            if end >= 0:
+                return bytes(data[start:end + 2])
+            if len(data) > 8 * 1024 * 1024:
+                raise RuntimeError("The PC screen frame exceeded its size limit.")
+
+    def do_POST(self):
+        if self.path not in (
+                "/v1/input", "/v1/action", "/v1/apps/launch", "/v1/windows/close",
+                "/v1/unlock", "/v1/diagnostics", "/v1/password/change"):
+            self.send_error(404)
+            return
+        if not self.authorized():
+            return
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+            if not 0 < size <= MAX_REQUEST:
+                self.send_json(413, {"error": "Invalid input request size."})
+                return
+            request = json.loads(self.rfile.read(size))
+            if self.path == "/v1/input":
+                self.perform_input(request)
+                self.send_json(200, {"ok": True})
+            elif self.path == "/v1/apps/launch":
+                self.send_json(200, {"ok": True, "message": self.launch_desktop_app(request)})
+            elif self.path == "/v1/windows/close":
+                self.send_json(
+                    200, {"ok": True, "message": self.close_desktop_window(request)}
+                )
+            elif self.path == "/v1/unlock":
+                status, message = self.perform_unlock(request)
+                self.send_json(
+                    status,
+                    {"ok": status == 200, "message": message}
+                    if status == 200 else {"error": message},
+                )
+            elif self.path == "/v1/diagnostics":
+                self.send_json(
+                    200,
+                    {"output": self.run_diagnostic(request)},
+                )
+            elif self.path == "/v1/password/change":
+                self.send_json(
+                    200,
+                    {"ok": True, "message": self.change_account_password(request)},
+                )
+            else:
+                result = self.perform_action(request)
+                self.send_json(200, {"ok": True, "message": result})
+        except (OSError, ValueError, TypeError, json.JSONDecodeError,
+                subprocess.SubprocessError, RuntimeError) as error:
+            self.send_json(400, {"error": str(error)})
+
+    def authorized(self):
+        supplied = self.headers.get("X-CAMREC-PIN", "")
+        address = self.client_address[0]
+        now = time.monotonic()
+        with self.server.auth_lock:
+            failures, locked_until = self.server.auth_failures.get(address, (0, 0))
+            if now < locked_until:
+                self.send_json(429, {"error": "PC remote access is temporarily locked."})
+                return False
+            valid = (
+                re.fullmatch(r"[0-9]{6}", supplied) is not None
+                and secrets.compare_digest(supplied, self.server.pin)
+            )
+            if not valid:
+                failures += 1
+                self.server.auth_failures[address] = (
+                    0 if failures >= 5 else failures,
+                    now + 300 if failures >= 5 else 0,
+                )
+            else:
+                self.server.auth_failures.pop(address, None)
+        if not valid:
+            self.send_json(401, {"error": "PC pairing PIN was rejected."})
+            return False
+        return True
+
+    @staticmethod
+    def perform_input(request):
+        if not isinstance(request, dict):
+            raise ValueError("Invalid input request.")
+        action = request.get("action")
+        if action == "click":
+            x, y = request.get("x"), request.get("y")
+            if (not isinstance(x, (int, float)) or not isinstance(y, (int, float))
+                    or not 0 <= x <= 1 or not 0 <= y <= 1):
+                raise ValueError("Click coordinates must be normalized between zero and one.")
+            width, height = screen_size()
+            subprocess.run(
+                ["xdotool", "mousemove", str(round(x * (width - 1))),
+                 str(round(y * (height - 1))), "click", "1"],
+                check=True, timeout=3,
+            )
+        elif action == "key":
+            key = request.get("key")
+            if not isinstance(key, str) or key not in KEYS:
+                raise ValueError("That keyboard key is not available.")
+            subprocess.run(
+                ["xdotool", "key", "--clearmodifiers", KEYS[key]],
+                check=True, timeout=3,
+            )
+        elif action == "text":
+            text = request.get("text")
+            if not isinstance(text, str) or not text or len(text) > 500:
+                raise ValueError("Text must contain between 1 and 500 characters.")
+            if any(ord(char) < 32 and char not in "\t\n" for char in text):
+                raise ValueError("Control characters are not accepted as typed text.")
+            subprocess.run(
+                ["xdotool", "type", "--clearmodifiers", "--delay", "0", "--", text],
+                check=True, timeout=10,
+            )
+        else:
+            raise ValueError("Unsupported PC input action.")
+
+    @classmethod
+    def desktop_app_entries(cls):
+        user_root = pathlib.Path.home() / ".local" / "share" / "applications"
+        roots = [
+            user_root,
+            pathlib.Path("/usr/local/share/applications"),
+            pathlib.Path("/usr/share/applications"),
+        ]
+        apps = {}
+        seen = set()
+        for root in roots:
+            if not root.is_dir():
+                continue
+            for directory, _subdirectories, filenames in os.walk(root, followlinks=False):
+                for filename in filenames:
+                    if not filename.endswith(".desktop"):
+                        continue
+                    file_path = pathlib.Path(directory) / filename
+                    app_id = file_path.relative_to(root).as_posix().replace("/", "-")
+                    if not re.fullmatch(r"[A-Za-z0-9_.-]+", app_id):
+                        continue
+                    if app_id in seen:
+                        continue
+                    seen.add(app_id)
+                    parser = configparser.ConfigParser(interpolation=None, strict=False)
+                    try:
+                        with file_path.open(encoding="utf-8", errors="replace") as entry:
+                            parser.read_file(entry)
+                        desktop = parser["Desktop Entry"]
+                        if (desktop.getboolean("Hidden", fallback=False)
+                                or desktop.getboolean("NoDisplay", fallback=False)
+                                or desktop.get("Type", "Application") != "Application"
+                                or not desktop.get("Name", "").strip()
+                                or not desktop.get("Exec", "").strip()):
+                            continue
+                    except (OSError, KeyError, ValueError, configparser.Error):
+                        continue
+                    apps[app_id] = {
+                        "id": app_id,
+                        "name": desktop.get("Name", "").strip(),
+                        "path": str(file_path),
+                        "user": root == user_root,
+                    }
+        return sorted(
+            apps.values(),
+            key=lambda item: (not item["user"], item["name"].casefold()),
+        )[:500]
+
+    @classmethod
+    def list_desktop_apps(cls):
+        return [
+            {"id": app["id"], "name": app["name"]}
+            for app in cls.desktop_app_entries()
+        ]
+
+    @classmethod
+    def launch_desktop_app(cls, request):
+        if not isinstance(request, dict):
+            raise ValueError("Invalid app launch request.")
+        app_id = request.get("id")
+        if not isinstance(app_id, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+", app_id):
+            raise ValueError("Invalid desktop app selection.")
+        matching = next(
+            (app for app in cls.desktop_app_entries() if app["id"] == app_id),
+            None,
+        )
+        if matching is None:
+            raise ValueError("That app is no longer installed or available.")
+        gio = shutil.which("gio")
+        if gio is None:
+            raise RuntimeError("The PC's gio app launcher is not installed.")
+        subprocess.Popen(
+            [gio, "launch", matching["path"]],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        return f"Opened {matching['name']} on the PC."
+
+    @staticmethod
+    def list_desktop_windows():
+        xdotool = shutil.which("xdotool")
+        if xdotool is None:
+            raise RuntimeError("The PC's xdotool window control tool is not installed.")
+        result = subprocess.run(
+            [xdotool, "search", "--onlyvisible", "--name", "."],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if result.returncode == 1 and not result.stdout.strip() and not result.stderr.strip():
+            return []
+        if result.returncode != 0:
+            raise RuntimeError(result.stderr.strip() or "Could not list open PC windows.")
+        windows = []
+        for window_id in result.stdout.splitlines():
+            if not window_id.isdigit():
+                continue
+            process_result = subprocess.run(
+                [xdotool, "getwindowpid", window_id],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=3,
+            )
+            title_result = subprocess.run(
+                [xdotool, "getwindowname", window_id],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=3,
+            )
+            process_id = process_result.stdout.strip()
+            title = title_result.stdout.strip()
+            if (process_result.returncode != 0 or title_result.returncode != 0
+                    or not process_id.isdigit() or int(process_id) <= 0 or not title):
+                continue
+            windows.append({"id": window_id, "title": title})
+        return windows
+
+    @classmethod
+    def close_desktop_window(cls, request):
+        if not isinstance(request, dict):
+            raise ValueError("Invalid window close request.")
+        window_id = request.get("id")
+        if not isinstance(window_id, str) or not window_id.isdigit():
+            raise ValueError("Invalid desktop window selection.")
+        window = next(
+            (item for item in cls.list_desktop_windows() if item["id"] == window_id),
+            None,
+        )
+        if window is None:
+            raise ValueError("That window is no longer open.")
+        xdotool = shutil.which("xdotool")
+        if xdotool is None:
+            raise RuntimeError("The PC's xdotool window control tool is not installed.")
+        subprocess.run(
+            [xdotool, "windowclose", window_id],
+            check=True,
+            timeout=5,
+        )
+        return f"Close requested for {window['title']}."
+
+    @staticmethod
+    def active_desktop_session():
+        session = os.environ.get("XDG_SESSION_ID", "")
+        if not re.fullmatch(r"[0-9]+", session):
+            result = subprocess.run(
+                ["loginctl", "list-sessions", "--no-legend", "--no-pager"],
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            session = next(
+                (
+                    fields[0] for line in result.stdout.splitlines()
+                    if len(fields := line.split()) >= 4
+                    and fields[1] == str(os.getuid())
+                    and fields[3] == "seat0"
+                ),
+                "",
+            )
+        if not re.fullmatch(r"[0-9]+", session):
+            raise RuntimeError("Could not identify the active Linux desktop session.")
+        return session
+
+    @staticmethod
+    def session_property(session, property_name):
+        result = subprocess.run(
+            [
+                "loginctl", "show-session", session,
+                f"--property={property_name}", "--value",
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        return result.stdout.strip()
+
+    def perform_unlock(self, request):
+        if not isinstance(request, dict):
+            raise ValueError("Invalid PC unlock request.")
+        password = request.pop("password", None)
+        if (not isinstance(password, str) or not password or len(password) > 256
+                or any(ord(char) < 32 or ord(char) == 127 for char in password)):
+            raise ValueError("Enter a valid PC password of up to 256 characters.")
+
+        address = self.client_address[0]
+        now = time.monotonic()
+        with self.server.unlock_lock:
+            failures, locked_until = self.server.unlock_failures.get(address, (0, 0))
+            if now < locked_until:
+                return 429, "Unlock is temporarily limited after failed attempts."
+
+        session = self.active_desktop_session()
+        if self.session_property(session, "Type").lower() != "x11":
+            raise RuntimeError("Phone unlock currently requires an X11 desktop session.")
+        if self.session_property(session, "LockedHint").lower() != "yes":
+            raise RuntimeError("Lock the PC first. The password is sent only to a locked screen.")
+        xdotool = shutil.which("xdotool")
+        xset = shutil.which("xset")
+        if xdotool is None or xset is None:
+            raise RuntimeError("PC unlock requires xdotool and xset on the PC.")
+
+        subprocess.run(
+            [xset, "dpms", "force", "on"],
+            check=True,
+            capture_output=True,
+            timeout=5,
+        )
+        time.sleep(0.5)
+        if self.session_property(session, "LockedHint").lower() != "yes":
+            raise RuntimeError("The PC lock screen is no longer active; no password was sent.")
+
+        try:
+            subprocess.run(
+                [
+                    xdotool, "type", "--clearmodifiers", "--delay", "25",
+                    "--file", "-",
+                ],
+                input=password.encode("utf-8"),
+                check=True,
+                capture_output=True,
+                timeout=15,
+            )
+        finally:
+            request["password"] = ""
+            password = ""
+        subprocess.run(
+            [xdotool, "key", "--clearmodifiers", "Return"],
+            check=True,
+            capture_output=True,
+            timeout=5,
+        )
+
+        for _attempt in range(10):
+            time.sleep(0.5)
+            lock_state = self.session_property(session, "LockedHint").lower()
+            if lock_state == "no":
+                with self.server.unlock_lock:
+                    self.server.unlock_failures.pop(address, None)
+                return 200, "Linux unlocked the PC. The password was not saved."
+        with self.server.unlock_lock:
+            failures, _locked_until = self.server.unlock_failures.get(address, (0, 0))
+            failures += 1
+            locked_until = time.monotonic() + 300 if failures >= 5 else 0
+            self.server.unlock_failures[address] = (failures, locked_until)
+        if failures >= 5:
+            return 429, "Five unlock attempts failed. Try again in five minutes."
+        return 401, "Linux kept the PC locked. Check the password and keyboard layout."
+
+    @staticmethod
+    def perform_action(request):
+        if not isinstance(request, dict):
+            raise ValueError("Invalid PC action.")
+        action = request.get("action")
+        if action == "wake":
+            xset = shutil.which("xset")
+            if xset is None:
+                raise RuntimeError("The PC display wake tool is not installed.")
+            subprocess.run(
+                [xset, "dpms", "force", "on"],
+                check=True,
+                timeout=5,
+            )
+            return "PC display awakened. Enter the Linux password at the PC to unlock."
+        if action == "lock":
+            session = PcRemoteHandler.active_desktop_session()
+            subprocess.run(
+                ["loginctl", "lock-session", session],
+                check=True, timeout=5,
+            )
+            return "The PC lock screen was requested. Unlock remains controlled by Linux."
+        if action == "password-settings":
+            terminals = (
+                ("xfce4-terminal", ["--disable-server", "--hold", "--command=passwd"]),
+                ("x-terminal-emulator", ["-e", "passwd"]),
+                ("gnome-terminal", ["--wait", "--", "passwd"]),
+            )
+            for command, arguments in terminals:
+                executable = shutil.which(command)
+                if executable:
+                    subprocess.Popen(
+                        [executable, *arguments],
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        start_new_session=True,
+                    )
+                    return (
+                        "Opened passwd in a PC terminal. Enter the current and new "
+                        "passwords there; they are not sent from the phone."
+                    )
+            raise RuntimeError(
+                "No supported terminal is installed to run passwd on the PC."
+            )
+        if action in ("suspend", "reboot"):
+            subprocess.run(
+                ["systemctl", "--no-block", action],
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            return f"PC {action} was queued with systemd."
+        raise ValueError("Unsupported PC action.")
+
+    @staticmethod
+    def read_passwd_prompt(master_fd, process, prompts, timeout=15):
+        output = bytearray()
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            lowered = bytes(output).lower()
+            for prompt in prompts:
+                if prompt in lowered:
+                    return prompt
+            if process.poll() is not None:
+                return None
+            readable, _, _ = select.select(
+                [master_fd], [], [], min(0.25, deadline - time.monotonic())
+            )
+            if not readable:
+                continue
+            try:
+                chunk = os.read(master_fd, 4096)
+            except OSError:
+                return None
+            if not chunk:
+                return None
+            output.extend(chunk)
+            if len(output) > 8192:
+                del output[:-4096]
+        raise RuntimeError("Linux password change timed out.")
+
+    @staticmethod
+    def change_account_password(request):
+        if not isinstance(request, dict):
+            raise ValueError("Invalid password-change request.")
+        current_password = request.pop("current_password", None)
+        new_password = request.pop("new_password", None)
+        confirmation = request.pop("confirm_password", None)
+        try:
+            passwords = (current_password, new_password, confirmation)
+            if any(
+                    not isinstance(password, str)
+                    or not password
+                    or len(password) > 256
+                    or any(ord(char) < 32 or ord(char) == 127 for char in password)
+                    for password in passwords):
+                raise ValueError("Enter valid passwords of up to 256 characters.")
+            if not secrets.compare_digest(new_password, confirmation):
+                raise ValueError("The new password entries do not match.")
+
+            passwd = shutil.which("passwd")
+            if passwd is None:
+                raise RuntimeError("The Linux passwd utility is not installed.")
+            master_fd, slave_fd = pty.openpty()
+            process = None
+            try:
+                environment = os.environ.copy()
+                environment["LC_ALL"] = "C"
+                environment["LANG"] = "C"
+                process = subprocess.Popen(
+                    [passwd],
+                    stdin=slave_fd,
+                    stdout=slave_fd,
+                    stderr=slave_fd,
+                    close_fds=True,
+                    start_new_session=True,
+                    env=environment,
+                )
+                os.close(slave_fd)
+                slave_fd = -1
+                prompt = PcRemoteHandler.read_passwd_prompt(
+                    master_fd, process, (b"current password:", b"new password:")
+                )
+                if prompt == b"current password:":
+                    os.write(master_fd, current_password.encode("utf-8") + b"\n")
+                    prompt = PcRemoteHandler.read_passwd_prompt(
+                        master_fd,
+                        process,
+                        (
+                            b"new password:",
+                            b"current password:",
+                            b"authentication failure",
+                            b"authentication token manipulation error",
+                        ),
+                    )
+                    if prompt == b"current password:":
+                        raise RuntimeError("Linux rejected the current password.")
+                if prompt != b"new password:":
+                    raise RuntimeError(
+                        "Linux could not start the password change. Check the current "
+                        "password and try again."
+                    )
+
+                os.write(master_fd, new_password.encode("utf-8") + b"\n")
+                prompt = PcRemoteHandler.read_passwd_prompt(
+                    master_fd,
+                    process,
+                    (
+                        b"retype new password:",
+                        b"new password:",
+                        b"authentication token manipulation error",
+                    ),
+                )
+                if prompt == b"new password:":
+                    raise RuntimeError(
+                        "Linux password policy rejected that password. Choose a stronger one."
+                    )
+                if prompt != b"retype new password:":
+                    raise RuntimeError("Linux could not continue the password change.")
+
+                os.write(master_fd, confirmation.encode("utf-8") + b"\n")
+                try:
+                    exit_code = process.wait(timeout=15)
+                except subprocess.TimeoutExpired as error:
+                    raise RuntimeError("Linux password change timed out.") from error
+                if exit_code != 0:
+                    raise RuntimeError(
+                        "Linux did not change the password. Check the current password "
+                        "and your account's password policy."
+                    )
+                return "Linux changed the account password."
+            finally:
+                if slave_fd >= 0:
+                    os.close(slave_fd)
+                os.close(master_fd)
+                if process is not None and process.poll() is None:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait()
+        finally:
+            for key in ("current_password", "new_password", "confirm_password"):
+                request[key] = ""
+            current_password = ""
+            new_password = ""
+            confirmation = ""
+
+    @staticmethod
+    def run_diagnostic(request):
+        if not isinstance(request, dict):
+            raise ValueError("Invalid diagnostics request.")
+        action = request.get("action")
+        if action == "system_info":
+            details = platform.uname()
+            return (
+                f"System: {details.system}\n"
+                f"Release: {details.release}\n"
+                f"Architecture: {details.machine}\n"
+                f"Python: {platform.python_version()}"
+            )
+        if action == "disk_space":
+            usage = shutil.disk_usage(pathlib.Path.home())
+            gib = 1024 ** 3
+            return (
+                f"Disk: {pathlib.Path.home()}\n"
+                f"Total: {usage.total / gib:.1f} GiB\n"
+                f"Used: {usage.used / gib:.1f} GiB\n"
+                f"Free: {usage.free / gib:.1f} GiB"
+            )
+        if action == "network_status":
+            ip = shutil.which("ip")
+            if ip is None:
+                raise RuntimeError("The PC's ip network tool is not installed.")
+            addresses = subprocess.run(
+                [ip, "-brief", "address"],
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=5,
+            ).stdout.strip()
+            routes = subprocess.run(
+                [ip, "route"],
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=5,
+            ).stdout.strip()
+            return f"Interfaces:\n{addresses[:3000]}\n\nRoutes:\n{routes[:2000]}"
+        if action == "camrec_status":
+            systemctl = shutil.which("systemctl")
+            if systemctl is None:
+                raise RuntimeError("The systemd service manager is not installed.")
+            result = subprocess.run(
+                [systemctl, "--user", "is-active", "cam-rec-mirror.service"],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            if result.returncode not in (0, 3):
+                raise RuntimeError(
+                    result.stderr.strip() or "Could not read CAM_REC service status."
+                )
+            return f"CAM_REC phone receiver: {result.stdout.strip() or 'inactive'}"
+        raise ValueError("That diagnostic action is not available.")
+
+
+def start_server(pin):
+    server = PcRemoteServer(pin)
+    threading.Thread(
+        target=server.serve_forever,
+        name="camrec-pc-remote",
+        daemon=True,
+    ).start()
+    return server

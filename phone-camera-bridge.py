@@ -9,6 +9,7 @@ import socket
 import struct
 import subprocess
 import sys
+import threading
 import time
 
 
@@ -58,6 +59,8 @@ def stream(device_id, device, video_device):
     listener.settimeout(0.5)
     port = listener.getsockname()[1]
     ffmpeg = None
+    progress_thread = None
+    first_output_frame = threading.Event()
     requested = False
     try:
         control({
@@ -96,6 +99,7 @@ def stream(device_id, device, video_device):
                     "-fflags", "nobuffer", "-flags", "low_delay", "-threads", "1",
                     "-thread_queue_size", "1", "-f", "mjpeg", "-framerate", "30",
                     "-probesize", "32", "-analyzeduration", "0",
+                    "-stats_period", "0.1", "-progress", "pipe:1",
                     "-use_wallclock_as_timestamps", "1", "-i", "pipe:0",
                     "-an", "-vf",
                     f"scale={FRAME_WIDTH}:{FRAME_HEIGHT}:force_original_aspect_ratio=decrease,"
@@ -104,11 +108,25 @@ def stream(device_id, device, video_device):
                     "-f", "v4l2", video_device,
                 ],
                 stdin=subprocess.PIPE,
-                stdout=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
                 stderr=sys.stderr,
             )
             active_ffmpeg = ffmpeg
+
+            def read_ffmpeg_progress():
+                for line in ffmpeg.stdout:
+                    if line.startswith(b"frame="):
+                        value = line.partition(b"=")[2].strip()
+                        if value.isdigit() and int(value) > 0:
+                            first_output_frame.set()
+
+            progress_thread = threading.Thread(
+                target=read_ffmpeg_progress, daemon=True
+            )
+            progress_thread.start()
             frame_count = 0
+            first_frame_deadline = None
+            ready_reported = False
             while True:
                 header = reader.read(4)
                 if not header:
@@ -127,8 +145,16 @@ def stream(device_id, device, video_device):
                     remaining -= len(chunk)
                 ffmpeg.stdin.flush()
                 if frame_count == 0:
-                    print("STREAM_READY", flush=True)
+                    first_frame_deadline = time.monotonic() + 5
                 frame_count += 1
+                if not ready_reported:
+                    if first_output_frame.is_set():
+                        print("STREAM_READY", flush=True)
+                        ready_reported = True
+                    elif time.monotonic() >= first_frame_deadline:
+                        raise RuntimeError(
+                            f"FFmpeg did not output a camera frame to {video_device}."
+                        )
             if frame_count == 0:
                 raise RuntimeError("Phone camera closed without sending a frame.")
     finally:
@@ -151,6 +177,8 @@ def stream(device_id, device, video_device):
                 except subprocess.TimeoutExpired:
                     ffmpeg.kill()
                     ffmpeg.wait()
+            if progress_thread is not None:
+                progress_thread.join(timeout=1)
 
 
 def main():

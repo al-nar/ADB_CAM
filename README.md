@@ -17,7 +17,7 @@ the cloned directory, and run the installer:
 
 ```bash
 sudo apt update
-sudo apt install git ffmpeg python3 python3-tk python3-gi python3-cairo \
+sudo apt install git ffmpeg xdotool openssl python3 python3-tk python3-gi python3-cairo \
   gir1.2-gtk-3.0 gir1.2-gstreamer-1.0 gstreamer1.0-plugins-base \
   gstreamer1.0-plugins-good gstreamer1.0-plugins-bad \
   gstreamer1.0-libav x11-xserver-utils
@@ -59,13 +59,44 @@ for file data. Android grants access only to the selected folder and its
 contents. Android private app data and protected system files are not
 accessible.
 
-The Android app validates the IPv4 address, port, and six-digit PIN before
-connecting. It keeps an authenticated background connection to the computer
-until you tap **Disconnect**; the persistent notification also has a
-Disconnect action. The receiver reports the phone as connected in standby.
-Screen sharing is a separate, explicitly approved action and can be stopped
-without dropping the standby connection. The IP, port, and PIN fields start
-blank and none of these connection details are saved by the app.
+The Android app validates the PC address, port, and PIN. It remembers the
+connection with Android Keystore encryption and reconnects after network drops,
+app restarts, or phone reboots. Tap **Disconnect** to clear it. Screen sharing
+is separate and always requires approval.
+
+The Android app groups its controls into Home, Screen, Camera, Files, Apps, and
+Power tabs. Existing phone-to-PC mirroring, phone-camera sharing, and shared
+phone-file access remain available in their respective tabs. On Linux X11, Screen offers secure live
+view, landscape full-screen, touch, navigation, and typing. Apps lists and
+launches installed desktop apps and can request graceful closure of open
+windows. Power can lock, wake, or request a one-time phone unlock of a locked
+Linux X11 session; Linux verifies the password. The password is sent only over
+the pinned TLS connection, never saved by CAM_REC, and failed attempts are
+rate-limited. Screen unlock requires the normal Linux authentication prompt.
+Power can also suspend, reboot, and open a PC terminal running `passwd`; enter
+the current and new password in that terminal if using an older phone app. The
+phone's **Change password** form sends the current password and the new password
+twice over the pinned TLS connection; the PC runs `passwd`, which verifies the
+current password and applies Linux password policy. The entries are cleared
+after submission and are not saved.
+Apps provides fixed system,
+disk, network, and CAM_REC diagnostics; it does not accept arbitrary commands.
+PC file
+browsing, PC webcam streaming, and
+Wake-on-LAN are not available yet. **Wake screen** can turn on an awake PC's
+display; it cannot wake a PC that is sleeping or powered off.
+
+On Linux X11, the Screen tab can view and control the PC desktop. Start the
+CAM_REC mirror receiver, copy its printed SHA-256 TLS certificate fingerprint
+into Screen, verify the SHA-256 fingerprint, and enter the PC remote PIN.
+Both PC PINs persist across receiver restarts in owner-only config files.
+Android encrypts saved PINs with Keystore. Screen input uses the pinned TLS
+connection; typed text is not stored. Full screen rotates to landscape and
+starts slightly zoomed in; use **Fit screen** to reset. Navigation and typing
+controls hide after a few seconds or with **Hide controls**; use **Show controls**
+to reveal them again. Switching app tabs does not stop the PC live stream.
+Password changes run `passwd` on the PC and require the current Linux password.
+Lock, sleep, and reboot require confirmation.
 
 For the Linux desktop recorder to use the phone camera without ADB, grant
 Camera permission in the phone app and enable **desktop camera requests** before
@@ -76,12 +107,17 @@ phone opens a back camera stream only after the desktop requests it. Android
 shows its camera privacy indicator and a persistent **Stop camera**
 notification while streaming. The desktop receiver requires inbound TCP
 `28746` for that stream. Stopping the recording also stops camera streaming.
+The secure PC screen-control service uses TCP port `28748`; configure the
+firewall to allow that port from the phone's network.
 The recorder shows the device chooser on each start, even when only one phone
 is connected. Set `AUTO_SELECT_SINGLE=1` to skip the chooser in that case.
 The phone sends the largest supported camera preview up to 1280x720. Fullscreen
 uses high-quality scaling, but scaling cannot restore detail that the phone
 camera did not capture. Streaming keeps only the newest waiting frame and
-bounds network buffering to reduce lag when the connection slows.
+bounds network buffering to reduce lag when the connection slows. The receiver
+waits until FFmpeg has written a live frame to the virtual camera before
+starting the preview; the recorder also verifies that the preview receives a
+frame and retries startup if it does not.
 
 #### Network and firewall setup
 
@@ -90,8 +126,8 @@ On the same LAN, use the computer's LAN address, not a VirtualBox NAT address
 such as `10.0.2.15`. For a VM, configure a bridged or host-only adapter that
 the phone can reach, then use that adapter's IPv4 address. The mirror uses
 inbound TCP port `28743`, standby presence uses `28745`, the optional camera
-stream uses `28746`, shared-file transfers use `28747`, and TCP port `28744`
-serves the companion APK for download.
+stream uses `28746`, shared-file transfers use `28747`, secure PC screen control
+uses `28748`, and TCP port `28744` serves the companion APK for download.
 
 On Kali or another Debian-based Linux receiver, inspect the addresses and
 routes with:
@@ -110,6 +146,7 @@ sudo ufw allow from 192.168.12.0/23 to any port 28743 proto tcp
 sudo ufw allow from 192.168.12.0/23 to any port 28745 proto tcp
 sudo ufw allow from 192.168.12.0/23 to any port 28746 proto tcp
 sudo ufw allow from 192.168.12.0/23 to any port 28747 proto tcp
+sudo ufw allow from 192.168.12.0/23 to any port 28748 proto tcp
 # Optional: permit downloading the APK from the receiver
 sudo ufw allow from 192.168.12.0/23 to any port 28744 proto tcp
 ```
@@ -119,14 +156,16 @@ With the receiver running, confirm that it is listening and test reachability
 from Kali with:
 
 ```bash
-ss -lntp | grep -E ':(28743|28745|28747)'
+ss -lntp | grep -E ':(28743|28745|28747|28748)'
 nc -vz PHONE_REACHABLE_COMPUTER_IP 28743
 nc -vz PHONE_REACHABLE_COMPUTER_IP 28745
+nc -vz PHONE_REACHABLE_COMPUTER_IP 28748
 ```
 
 Port `28746` is opened by the Linux recorder only while a CAM_REC phone camera
 stream is active; it will not appear in the listener check above beforehand.
-Port `28747` is used by the mirror receiver for phone file transfers.
+Ports `28747` and `28748` are used for phone file transfers and secure PC
+screen control, respectively.
 
 On Windows, run PowerShell as Administrator. Find the LAN interface name with
 `Get-NetConnectionProfile`, then allow the mirror port only from the local
@@ -179,20 +218,25 @@ session; press Ctrl+C to stop the receiver.
 
 ### Starting and stopping CAM_REC services
 
-The mirror receiver is a desktop process, not a system daemon. On Linux, start
-it from a terminal with `adb-cam mirror`. Keep that terminal open: it prints the
-computer address and temporary pairing PIN and accepts reconnects. Stop it with
-Ctrl+C in that terminal. Closing the receiver also prevents the phone from
-reconnecting.
+The mirror receiver can run as a desktop user service instead of staying tied
+to a terminal. On Linux, run `adb-cam service install` once from a desktop
+terminal. It starts the receiver now and again at desktop login after reboot;
+you can close the terminal. The phone's saved pairing reconnects automatically
+using the persistent PIN. The PC must be logged into its desktop session for
+the screen and mirror receiver to start. Use `adb-cam service status` or
+`adb-cam service logs` to check it, `adb-cam service stop` to stop it for this
+session, and `adb-cam service uninstall` to remove autostart. The saved PIN is
+kept if the service is uninstalled. For temporary use, `adb-cam mirror` still
+runs in the terminal until Ctrl+C.
 
-The Android connected-mode foreground service starts when you tap **Connect in
-standby**. It stays connected if the setup screen is closed or swiped from
-Recents, and uses a small amount of battery and network data. Screen capture
-does not start until you separately tap **Start mirroring** and approve
-Android's screen-capture prompt. Stop sharing with **Stop mirroring** or the
-screen-sharing notification; this leaves standby connected. Tap **Disconnect**
-in CAM_REC or its connected-mode notification to end the background connection
-too. Stopping the desktop receiver ends both connections.
+After updating the PC package, run `adb-cam service restart`. The receiver
+restarts without changing either saved PIN; the Android connection and live
+PC screen retry automatically. No re-pairing is needed.
+
+The Android connected-mode service reconnects after network drops, app restarts,
+and phone reboots. Tap **Disconnect** to stop and erase the saved pairing.
+Android force-stop and battery restrictions can still interrupt it. Screen
+sharing starts only after **Start mirroring** and Android approval.
 
 Phone navigation and keyboard control use a separate Android Accessibility
 service. Enable or disable **CAM_REC phone controls** in Android **Settings >
@@ -278,16 +322,10 @@ foreground mirror service. While mirroring, CAM_REC holds CPU and Wi-Fi wake
 locks so streaming can continue with the display locked; this uses battery.
 For long sessions, allow CAM_REC background activity/autostart and set its
 battery use to Unrestricted if your phone provides those settings. The optional
-**Keep phone screen awake** setting keeps the display on and uses significantly
-more power. The phone app remembers the last computer address and port, but
-does not save the temporary pairing PIN. If network connectivity drops, the
-app retries the same receiver and pairing PIN; keep the receiver running to
-resume in the same viewer window and overlay position, without bringing up a
-new window. Close the desktop mirror window or tap **Stop** in Android's
-persistent notification to disconnect deliberately.
-Android force-stop, reboot, explicit
-screen-share revocation, or vendor battery management can end the session;
-Android then requires a new user-approved screen-share session.
+**Keep phone screen awake** keeps the display on and uses more power. Android
+encrypts saved pairing PINs with Keystore. If network drops, it retries with
+the same PIN; the PC receiver must be running. Reboot restores standby, but
+screen sharing always needs fresh Android approval.
 The mirror captures the primary Android display. Audio capture is limited to
 the phone microphone and eligible app/media playback; Android may exclude
 protected content, apps that opt out, and cellular/VoIP call audio. Audio is
@@ -340,7 +378,7 @@ private if its source must remain private.
 On Debian/Ubuntu, install the Linux desktop suite `.deb`:
 
 ```bash
-sudo apt install ./cam-rec-mirror_1.1.12_amd64.deb
+sudo apt install ./cam-rec-mirror_1.1.26_amd64.deb
 ```
 
 This package includes both the Linux screen recorder and the phone mirror.

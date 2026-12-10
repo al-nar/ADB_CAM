@@ -37,6 +37,8 @@ public final class PhonePresenceService extends Service {
     private static final String ACTION_CONNECT = "org.camrec.directmirror.PRESENCE_CONNECT";
     private static final String ACTION_DISCONNECT = "org.camrec.directmirror.PRESENCE_DISCONNECT";
     private static final String ACTION_CAMERA_CONFIG = "org.camrec.directmirror.CAMERA_CONFIG";
+    static final String ACTION_MANUAL_DISCONNECT =
+            "org.camrec.directmirror.MANUAL_DISCONNECT";
     static final int PORT = 28745;
     private static final long HEARTBEAT_INTERVAL_MS = 5000;
     private static final long RECONNECT_DELAY_MS = 2000;
@@ -278,28 +280,60 @@ public final class PhonePresenceService extends Service {
                     sendCameraStatus("ERROR " + status);
                 }
             }
-            return START_NOT_STICKY;
+            return START_STICKY;
         }
         if (intent != null && ACTION_DISCONNECT.equals(intent.getAction())) {
+            RuntimeException clearFailure = null;
+            try {
+                ConnectionStore.clear(this);
+            } catch (RuntimeException error) {
+                clearFailure = error;
+                Log.e(TAG, "Could not clear saved PC pairing data.", error);
+            }
             stopService(new Intent(this, CameraStreamService.class));
             MirrorService.requestStop(this);
             running = false;
             closeSocket();
             connected = false;
-            status = "Disconnected from computer.";
+            status = clearFailure == null
+                    ? "Disconnected from computer."
+                    : "Disconnected, but saved pairing data could not be cleared.";
             stopForeground(STOP_FOREGROUND_REMOVE);
             stopSelf(startId);
+            sendBroadcast(new Intent(ACTION_MANUAL_DISCONNECT)
+                    .setPackage(getPackageName())
+                    .putExtra("saved_data_cleared", clearFailure == null));
             return START_NOT_STICKY;
         }
-        if (intent == null || !ACTION_CONNECT.equals(intent.getAction())) {
+        if (intent == null) {
+            try {
+                ConnectionStore.Credentials credentials = ConnectionStore.load(this);
+                if (credentials == null) {
+                    stopSelf(startId);
+                    return START_NOT_STICKY;
+                }
+                host = credentials.host;
+                port = credentials.port;
+                pin = credentials.pin;
+                cameraRequestsEnabled = getSharedPreferences(
+                        MainActivity.CAMERA_PREFERENCES, MODE_PRIVATE
+                ).getBoolean(MainActivity.CAMERA_REQUESTS_ENABLED, false);
+            } catch (RuntimeException error) {
+                status = "Saved PC connection could not be restored: " + error.getMessage();
+                Log.e(TAG, status, error);
+                stopSelf(startId);
+                return START_NOT_STICKY;
+            }
+        } else if (!ACTION_CONNECT.equals(intent.getAction())) {
             stopSelf(startId);
             return START_NOT_STICKY;
+        } else {
+            host = intent.getStringExtra("host");
+            port = intent.getIntExtra("port", PORT);
+            pin = intent.getStringExtra("pin");
+            cameraRequestsEnabled = intent.getBooleanExtra("camera_enabled", false);
         }
 
-        host = intent.getStringExtra("host");
-        port = intent.getIntExtra("port", PORT);
-        pin = intent.getStringExtra("pin");
-        cameraRequestsEnabled = intent.getBooleanExtra("camera_enabled", false);
         if (host == null || pin == null || !pin.matches("[0-9]{6}")
                 || port < 1 || port > 65535) {
             status = "Invalid computer address, port, or pairing PIN.";
@@ -307,7 +341,7 @@ public final class PhonePresenceService extends Service {
             return START_NOT_STICKY;
         }
         if (running) {
-            return START_NOT_STICKY;
+            return START_STICKY;
         }
 
         try {
@@ -333,7 +367,7 @@ public final class PhonePresenceService extends Service {
         status = "Connecting to " + host + ":" + port + "…";
         connectionThread = new Thread(this::connectLoop, "phone-presence");
         connectionThread.start();
-        return START_NOT_STICKY;
+        return START_STICKY;
     }
 
     private int foregroundServiceTypes() {
