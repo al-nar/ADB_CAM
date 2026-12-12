@@ -21,6 +21,7 @@ from tkinter import filedialog, messagebox, ttk
 import av
 import psutil
 from PIL import Image, ImageTk
+from ui_branding import add_brand_watermark
 
 
 APP_NAME = "CAM_REC Phone Mirror"
@@ -69,6 +70,7 @@ class PhoneMirror:
         self.root.geometry("900x760")
         self.root.minsize(360, 480)
         self.root.configure(background="#0b1118")
+        add_brand_watermark(self.root)
         self.root.protocol("WM_DELETE_WINDOW", self.close)
         self.root.bind("<KeyPress>", self.on_key)
         self.root.bind("<F10>", lambda _event: self.toggle_cutout())

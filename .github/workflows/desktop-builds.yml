@@ -25,7 +25,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: linux-installable
-          path: build/packages/cam-rec-mirror_1.1.27_amd64.deb
+          path: build/packages/cam-rec-mirror_1.1.28_amd64.deb
           if-no-files-found: error
 
   windows-recorder:
@@ -74,6 +74,8 @@ jobs:
           ports 28743, 28745, and 28747, restricted to the local subnet and
           Tailscale addresses. The Windows receiver does not yet provide file
           transfers on port 28747.
+          Android's secure PC file, location, and sound/display controls
+          require the Linux PC remote receiver on port 28748.
           The phone mirror supports keyboard input, touch controls, scrolling,
           cutout mode, screenshots, and recording. Phone tools include apps,
           files, settings, ADB, and scrcpy.

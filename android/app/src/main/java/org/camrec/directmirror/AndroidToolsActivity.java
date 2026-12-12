@@ -7,6 +7,8 @@ import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
+import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -19,6 +21,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -106,7 +109,31 @@ public final class AndroidToolsActivity extends Activity {
         Button close = button("Done");
         close.setOnClickListener(view -> finish());
         root.addView(close, matchWrap());
-        setContentView(root);
+        FrameLayout appFrame = new FrameLayout(this);
+        appFrame.addView(root, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+        ));
+        TextView watermark = label("@al-bert", 9, MUTED, true);
+        watermark.setPadding(dp(6), dp(3), dp(6), dp(3));
+        watermark.setBackground(rounded(DARK));
+        watermark.setAlpha(0.86f);
+        FrameLayout.LayoutParams watermarkParams = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM | Gravity.END
+        );
+        watermarkParams.setMargins(0, 0, dp(8), dp(8));
+        appFrame.addView(watermark, watermarkParams);
+        setContentView(appFrame);
+    }
+
+    private GradientDrawable rounded(int fill) {
+        GradientDrawable shape = new GradientDrawable();
+        shape.setColor(fill);
+        shape.setCornerRadius(dp(9));
+        shape.setStroke(dp(1), Color.rgb(45, 65, 77));
+        return shape;
     }
 
     private void addSection(String title) {

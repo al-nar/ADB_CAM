@@ -71,6 +71,7 @@ files=(
     phone-file-manager.py
     phone-install.py
     phone-mirror.py
+    ui_branding.py
     mirror-viewer.py
     mirror_viewer.py
     cam-rec-mirror.svg

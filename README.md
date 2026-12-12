@@ -126,6 +126,10 @@ and use **Zoom in** to magnify the view; use **Fit screen** to reset. Switching
 app tabs does not stop the PC live stream. Full-screen controls fade after a
 few seconds; tap the image to show or hide them. Pinch to zoom and drag to pan
 the image locally. These gestures never send input to the PC.
+The Screen tab also provides PC volume increase/decrease controls through
+PulseAudio/PipeWire (`pactl`) and PC screen brightness controls through X11
+(`xrandr`). Brightness adjusts the display output in software; these controls
+do not change a monitor's physical hardware brightness.
 Uninstalling the Android app clears its saved connection and Keystore data.
 On the PC, run `cam credentials` to print the existing PC addresses, standby
 pairing PIN, remote PIN, and TLS fingerprint locally; no PINs are reset. Keep
@@ -169,6 +173,8 @@ individual entries from the list and use **Show hidden apps** to restore them;
 this only changes CAM_REC's list on this phone.
 Password changes run `passwd` on the PC and require the current Linux password.
 Lock, sleep, and reboot require confirmation.
+Desktop GUI windows and the Android app show the small `@al-bert` brand mark at
+the bottom-right corner.
 
 For the Linux desktop recorder to use the phone camera without ADB, grant
 Camera permission in the phone app and enable **desktop camera requests** before
@@ -459,7 +465,7 @@ private if its source must remain private.
 On Debian/Ubuntu, install the Linux desktop suite `.deb`:
 
 ```bash
-sudo apt install ./cam-rec-mirror_1.1.27_amd64.deb
+sudo apt install ./cam-rec-mirror_1.1.28_amd64.deb
 ```
 
 This package includes both the Linux screen recorder and the phone mirror.

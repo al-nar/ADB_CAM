@@ -5,7 +5,7 @@ ROOT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 APP_DIR="$ROOT_DIR/build/share/CAM_REC-Mirror"
 PACKAGE_ROOT="$ROOT_DIR/build/deb-root"
 PACKAGE_DIR="$ROOT_DIR/build/packages"
-VERSION=${CAM_REC_DESKTOP_VERSION:-1.1.27}
+VERSION=${CAM_REC_DESKTOP_VERSION:-1.1.28}
 
 if [[ ! -x "$APP_DIR/CAM_REC-Mirror" ]]; then
     printf 'Build the Linux mirror bundle before creating its installer.\n' >&2
@@ -40,6 +40,7 @@ recorder_files=(
     rec-dialog.py
     rec-panel.py
     rec-ui.py
+    ui_branding.py
     record-toggle.sh
     record-toggleclear.sh
 )

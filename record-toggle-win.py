@@ -137,11 +137,14 @@ def gui():
     import tkinter as tk
     from tkinter import messagebox, ttk
 
+    from ui_branding import add_brand_watermark
+
     root = tk.Tk()
     root.title("CAM_REC · Screen Recorder")
     root.geometry("540x560")
     root.minsize(480, 450)
     root.configure(background="#0b1118")
+    add_brand_watermark(root)
 
     style = ttk.Style(root)
     style.theme_use("clam")

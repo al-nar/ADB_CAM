@@ -107,6 +107,7 @@ public final class MainActivity extends Activity {
     private TextView pcFullscreenStatus;
     private Button pcScreenButton;
     private Button pcFullscreenButton;
+    private TextView pcMediaStatus;
     private Button pcLocationButton;
     private TextView pcLocationStatus;
     private android.webkit.WebView pcLocationMap;
@@ -698,6 +699,17 @@ public final class MainActivity extends Activity {
         );
         screenImageParams.topMargin = dp(10);
         pcScreenCard.addView(pcScreenImage, screenImageParams);
+        LinearLayout pcMediaCard = addCard(screenContent, "PC SOUND & DISPLAY",
+                "Adjust volume and X11 screen brightness on the connected Linux PC.");
+        LinearLayout pcVolumeRow = addActionRow(pcMediaCard);
+        addPcMediaControl(pcVolumeRow, "Volume −", "volume_down");
+        addPcMediaControl(pcVolumeRow, "Volume +", "volume_up");
+        LinearLayout pcBrightnessRow = addActionRow(pcMediaCard);
+        addPcMediaControl(pcBrightnessRow, "Brightness −", "brightness_down");
+        addPcMediaControl(pcBrightnessRow, "Brightness +", "brightness_up");
+        pcMediaStatus = text("Connect the secure PC session to adjust the PC.", 12, MUTED, false);
+        pcMediaStatus.setPadding(0, dp(7), 0, 0);
+        pcMediaCard.addView(pcMediaStatus, matchWrap());
         LinearLayout pcLocationCard = addCard(screenContent, "PC LOCATION",
                 "Request the computer’s location once. No background tracking.");
         TextView pcLocationNote = text(
@@ -937,7 +949,13 @@ public final class MainActivity extends Activity {
         guideParams.topMargin = dp(8);
         homeContent.addView(setupGuide, guideParams);
 
-        setContentView(root);
+        FrameLayout appFrame = new FrameLayout(this);
+        appFrame.addView(root, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+        ));
+        addBrandWatermark(appFrame);
+        setContentView(appFrame);
         IntentFilter disconnectFilter =
                 new IntentFilter(PhonePresenceService.ACTION_MANUAL_DISCONNECT);
         if (android.os.Build.VERSION.SDK_INT >= 33) {
@@ -1518,6 +1536,7 @@ public final class MainActivity extends Activity {
                 Gravity.TOP
         );
         layout.addView(chrome, chromeParams);
+        addBrandWatermark(layout);
         close.setOnClickListener(view -> {
             fullscreenHandler.removeCallbacks(hideChrome);
             dialog.dismiss();
@@ -2046,6 +2065,64 @@ public final class MainActivity extends Activity {
         }
         row.addView(button, params);
         button.setOnClickListener(view -> runPcDiagnostic(action, button));
+    }
+
+    private void addPcMediaControl(
+            LinearLayout row, String label, String action
+    ) {
+        Button button = makeButton(label, CARD, TEXT);
+        button.setTextSize(12);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+        );
+        if (row.getChildCount() > 0) {
+            params.leftMargin = dp(6);
+        }
+        row.addView(button, params);
+        button.setOnClickListener(view -> adjustPcMedia(action, button));
+    }
+
+    private void adjustPcMedia(String action, Button button) {
+        String pin = currentPcSessionPin();
+        if (pin.isEmpty()) {
+            pcMediaStatus.setText("Connect the secure PC session first.");
+            pcMediaStatus.setTextColor(WARNING);
+            return;
+        }
+        button.setEnabled(false);
+        pcMediaStatus.setText("Adjusting PC…");
+        pcMediaStatus.setTextColor(MUTED);
+        String host = hostInput.getText().toString().trim();
+        String fingerprint = pcFingerprintInput.getText().toString().trim();
+        try {
+            pcRemoteExecutor.execute(() -> {
+                String result = null;
+                Exception failure = null;
+                try {
+                    result = PcRemoteClient.sendAction(
+                            host, fingerprint, pin,
+                            new JSONObject().put("action", action)
+                    );
+                } catch (Exception error) {
+                    failure = error;
+                }
+                String output = result;
+                Exception error = failure;
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed() || pcMediaStatus == null) {
+                        return;
+                    }
+                    button.setEnabled(true);
+                    pcMediaStatus.setText(error == null
+                            ? output : PcRemoteClient.userMessage(error));
+                    pcMediaStatus.setTextColor(error == null ? ACCENT : WARNING);
+                });
+            });
+        } catch (java.util.concurrent.RejectedExecutionException error) {
+            button.setEnabled(true);
+            pcMediaStatus.setText("PC sound/display controls are unavailable.");
+            pcMediaStatus.setTextColor(WARNING);
+        }
     }
 
     private void runPcDiagnostic(String action, Button button) {
@@ -3671,6 +3748,20 @@ public final class MainActivity extends Activity {
         int color = positive ? ACCENT : WARNING;
         status.setTextColor(color);
         statusIndicator.setTextColor(color);
+    }
+
+    private void addBrandWatermark(FrameLayout container) {
+        TextView watermark = text("@al-bert", 9, MUTED, true);
+        watermark.setPadding(dp(6), dp(3), dp(6), dp(3));
+        watermark.setBackground(rounded(CARD, dp(9), Color.rgb(45, 65, 77)));
+        watermark.setAlpha(0.86f);
+        FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM | Gravity.END
+        );
+        params.setMargins(0, 0, dp(8), dp(8));
+        container.addView(watermark, params);
     }
 
     private Button makeButton(String label, int background, int foreground) {

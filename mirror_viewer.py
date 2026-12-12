@@ -89,7 +89,17 @@ class MirrorViewer(Gtk.Window):
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self.root = root
         root.get_style_context().add_class("mirror-root")
-        self.add(root)
+        overlay = Gtk.Overlay()
+        overlay.add(root)
+        watermark = Gtk.Label(label="@al-bert")
+        watermark.set_halign(Gtk.Align.END)
+        watermark.set_valign(Gtk.Align.END)
+        watermark.set_margin_end(8)
+        watermark.set_margin_bottom(6)
+        watermark.set_opacity(0.82)
+        watermark.get_style_context().add_class("status")
+        overlay.add_overlay(watermark)
+        self.add(overlay)
 
         toolbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self.toolbar = toolbar

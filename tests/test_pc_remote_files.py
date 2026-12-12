@@ -107,6 +107,42 @@ class PcRemoteFilesTest(unittest.TestCase):
         self.assertFalse(destination.exists())
         self.assertEqual(list(self.home.glob(".camrec-upload-*")), [])
 
+    @patch("pc_remote.shutil.which", return_value="/usr/bin/pactl")
+    @patch("pc_remote.subprocess.run")
+    def test_pc_volume_controls_clamp_each_channel(self, run, _which):
+        run.side_effect = [
+            SimpleNamespace(stdout=(
+                "Volume: front-left: 65536 / 100% / 0.00 dB, "
+                "front-right: 64225 / 98% / -0.20 dB"
+            )),
+            SimpleNamespace(),
+        ]
+        result = PcRemoteHandler.adjust_pc_volume(True)
+        self.assertIn("100%, 100%", result)
+        self.assertEqual(
+            run.call_args_list[1].args[0],
+            ["/usr/bin/pactl", "set-sink-volume", "@DEFAULT_SINK@", "100%", "100%"],
+        )
+
+    @patch("pc_remote.shutil.which", return_value="/usr/bin/xrandr")
+    @patch("pc_remote.subprocess.run")
+    def test_pc_brightness_uses_primary_and_caps_at_one(self, run, _which):
+        run.side_effect = [
+            SimpleNamespace(stdout=(
+                "eDP-1 connected primary 1920x1080+0+0\n"
+                "        Brightness: 0.95\n"
+                "HDMI-1 connected 1280x720+1920+0\n"
+                "        Brightness: 0.50\n"
+            )),
+            SimpleNamespace(),
+        ]
+        result = PcRemoteHandler.adjust_pc_brightness(True)
+        self.assertIn("100%", result)
+        self.assertEqual(
+            run.call_args_list[1].args[0],
+            ["/usr/bin/xrandr", "--output", "eDP-1", "--brightness", "1.00"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

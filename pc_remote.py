@@ -899,6 +899,10 @@ class PcRemoteHandler(http.server.BaseHTTPRequestHandler):
         if not isinstance(request, dict):
             raise ValueError("Invalid PC action.")
         action = request.get("action")
+        if action in ("volume_up", "volume_down"):
+            return PcRemoteHandler.adjust_pc_volume(action == "volume_up")
+        if action in ("brightness_up", "brightness_down"):
+            return PcRemoteHandler.adjust_pc_brightness(action == "brightness_up")
         if action == "wake":
             xset = shutil.which("xset")
             if xset is None:
@@ -949,6 +953,91 @@ class PcRemoteHandler(http.server.BaseHTTPRequestHandler):
             )
             return f"PC {action} was queued with systemd."
         raise ValueError("Unsupported PC action.")
+
+    @staticmethod
+    def adjust_pc_volume(increase):
+        pactl = shutil.which("pactl")
+        if pactl is None:
+            raise RuntimeError(
+                "PC volume controls require PulseAudio or PipeWire's pactl utility."
+            )
+        current = subprocess.run(
+            [pactl, "get-sink-volume", "@DEFAULT_SINK@"],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        ).stdout
+        channel_volumes = [
+            int(value) for value in re.findall(r"/\s*(\d+)%\s*/", current)
+        ]
+        if not channel_volumes:
+            raise RuntimeError("Could not read the PC's current output volume.")
+        delta = 5 if increase else -5
+        adjusted = [max(0, min(100, volume + delta)) for volume in channel_volumes]
+        subprocess.run(
+            [pactl, "set-sink-volume", "@DEFAULT_SINK@",
+             *(f"{volume}%" for volume in adjusted)],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        output_levels = ", ".join(f"{volume}%" for volume in adjusted)
+        return f"PC output volume set to {output_levels}."
+
+    @staticmethod
+    def adjust_pc_brightness(increase):
+        xrandr = shutil.which("xrandr")
+        if xrandr is None:
+            raise RuntimeError(
+                "PC brightness controls require an X11 session with xrandr."
+            )
+        output = subprocess.run(
+            [xrandr, "--verbose"],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        ).stdout
+        connected_outputs = []
+        current_output = None
+        for line in output.splitlines():
+            header = re.match(r"^(\S+)\s+connected\b(.*)$", line)
+            if header:
+                current_output = {
+                    "name": header.group(1),
+                    "primary": " primary " in f" {header.group(2)} ",
+                    "brightness": None,
+                }
+                connected_outputs.append(current_output)
+                continue
+            if current_output is not None:
+                brightness = re.match(r"^\s+Brightness:\s*([0-9]+(?:\.[0-9]+)?)\s*$", line)
+                if brightness:
+                    current_output["brightness"] = float(brightness.group(1))
+        usable_outputs = [
+            item for item in connected_outputs if item["brightness"] is not None
+        ]
+        if not usable_outputs:
+            raise RuntimeError(
+                "Could not read screen brightness from any connected X11 display."
+            )
+        selected = next(
+            (item for item in usable_outputs if item["primary"]),
+            usable_outputs[0],
+        )
+        delta = 0.1 if increase else -0.1
+        adjusted = max(0.1, min(1.0, selected["brightness"] + delta))
+        subprocess.run(
+            [xrandr, "--output", selected["name"], "--brightness", f"{adjusted:.2f}"],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        percent = round(adjusted * 100)
+        return f"PC screen brightness set to {percent}% on {selected['name']}."
 
     @staticmethod
     def poll_passwd_process(child_pid, child_state):

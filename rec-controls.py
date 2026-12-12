@@ -2617,6 +2617,9 @@ class ControlPanel:
 
 def main():
     root = tk.Tk()
+    from ui_branding import add_brand_watermark
+
+    add_brand_watermark(root)
     ControlPanel(root)
     root.mainloop()
 
