@@ -2,22 +2,32 @@ package org.camrec.directmirror;
 
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.content.ContentResolver;
+import android.net.Uri;
 
 import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.net.URL;
 import java.net.ConnectException;
 import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.util.Locale;
 import java.util.Arrays;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
@@ -32,6 +42,9 @@ import javax.net.ssl.TrustManager;
 import javax.net.ssl.X509TrustManager;
 
 final class PcRemoteClient {
+    private static final ConcurrentMap<String, String> FINGERPRINT_ALIASES =
+            new ConcurrentHashMap<>();
+
     private PcRemoteClient() {}
 
     static void streamScreen(
@@ -41,7 +54,28 @@ final class PcRemoteClient {
             BooleanSupplier active,
             Consumer<Bitmap> onFrame
     ) throws Exception {
-        HttpsURLConnection connection = open(host, fingerprint, pin, "/v1/screen-stream");
+        streamMjpeg(host, fingerprint, pin, "/v1/screen-stream", active, onFrame);
+    }
+
+    static void streamCamera(
+            String host,
+            String fingerprint,
+            String pin,
+            BooleanSupplier active,
+            Consumer<Bitmap> onFrame
+    ) throws Exception {
+        streamMjpeg(host, fingerprint, pin, "/v1/camera-stream", active, onFrame);
+    }
+
+    private static void streamMjpeg(
+            String host,
+            String fingerprint,
+            String pin,
+            String endpoint,
+            BooleanSupplier active,
+            Consumer<Bitmap> onFrame
+    ) throws Exception {
+        HttpsURLConnection connection = open(host, fingerprint, pin, endpoint);
         try {
             connection.setRequestMethod("GET");
             int status = connection.getResponseCode();
@@ -77,12 +111,6 @@ final class PcRemoteClient {
         } finally {
             connection.disconnect();
         }
-    }
-
-    static void sendInput(
-            String host, String fingerprint, String pin, JSONObject request
-    ) throws Exception {
-        sendJson(host, fingerprint, pin, "/v1/input", request);
     }
 
     static String sendAction(
@@ -142,6 +170,68 @@ final class PcRemoteClient {
         }
     }
 
+    static File downloadCamRecApk(
+            String host, String fingerprint, String pin, File destination
+    ) throws Exception {
+        HttpsURLConnection connection = open(host, fingerprint, pin, "/v1/apk");
+        connection.setRequestMethod("GET");
+        connection.setReadTimeout((int) TimeUnit.SECONDS.toMillis(75));
+        File temporary = new File(destination.getParentFile(), destination.getName() + ".part");
+        Exception failure = null;
+        try {
+            int status = connection.getResponseCode();
+            if (status < 200 || status >= 300) {
+                throw new IOException(readError(connection, status));
+            }
+            long advertisedSize = connection.getContentLengthLong();
+            long maximumSize = 250L * 1024 * 1024;
+            if (advertisedSize <= 0 || advertisedSize > maximumSize) {
+                throw new IOException("The PC returned an invalid APK size.");
+            }
+            try (InputStream input = connection.getInputStream();
+                    FileOutputStream output = new FileOutputStream(temporary)) {
+                byte[] buffer = new byte[32 * 1024];
+                long total = 0;
+                int count;
+                while ((count = input.read(buffer)) != -1) {
+                    total += count;
+                    if (total > maximumSize || total > advertisedSize) {
+                        throw new IOException("The APK download exceeded its expected size.");
+                    }
+                    output.write(buffer, 0, count);
+                }
+                output.getFD().sync();
+                if (total != advertisedSize) {
+                    throw new IOException("The APK download was incomplete.");
+                }
+            }
+            try (FileInputStream input = new FileInputStream(temporary)) {
+                if (input.read() != 'P' || input.read() != 'K') {
+                    throw new IOException("The PC response is not an APK archive.");
+                }
+            }
+            Files.move(
+                    temporary.toPath(), destination.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING
+            );
+            return destination;
+        } catch (Exception error) {
+            failure = error;
+            throw error;
+        } finally {
+            connection.disconnect();
+            if (temporary.exists() && !temporary.delete()) {
+                IOException cleanupError =
+                        new IOException("Could not remove the temporary APK download.");
+                if (failure != null) {
+                    failure.addSuppressed(cleanupError);
+                } else {
+                    throw cleanupError;
+                }
+            }
+        }
+    }
+
     static JSONObject getApps(String host, String fingerprint, String pin) throws Exception {
         HttpsURLConnection connection = open(host, fingerprint, pin, "/v1/apps");
         try {
@@ -160,6 +250,207 @@ final class PcRemoteClient {
                 return new JSONObject(output.toString(StandardCharsets.UTF_8));
             } catch (org.json.JSONException error) {
                 throw new IOException("The PC returned an invalid app list.", error);
+            }
+        } finally {
+            connection.disconnect();
+        }
+    }
+
+    static JSONObject getPcLocation(
+            String host, String fingerprint, String pin
+    ) throws Exception {
+        HttpsURLConnection connection = open(host, fingerprint, pin, "/v1/location");
+        try {
+            connection.setRequestMethod("GET");
+            connection.setReadTimeout((int) TimeUnit.SECONDS.toMillis(30));
+            int status = connection.getResponseCode();
+            if (status < 200 || status >= 300) {
+                throw new IOException(readError(connection, status));
+            }
+            try (InputStream input = connection.getInputStream();
+                    ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+                byte[] buffer = new byte[2048];
+                int count;
+                while ((count = input.read(buffer)) != -1) {
+                    output.write(buffer, 0, count);
+                }
+                JSONObject response = new JSONObject(output.toString(StandardCharsets.UTF_8));
+                JSONObject location = response.optJSONObject("location");
+                if (location == null) {
+                    throw new IOException("The PC returned an invalid location response.");
+                }
+                return location;
+            } catch (org.json.JSONException error) {
+                throw new IOException("The PC returned an invalid location response.", error);
+            }
+        } finally {
+            connection.disconnect();
+        }
+    }
+
+    static JSONObject getPcFiles(
+            String host, String fingerprint, String pin, String path, int offset
+    ) throws Exception {
+        String query = "?path=" + URLEncoder.encode(path, "UTF-8")
+                + "&offset=" + offset;
+        HttpsURLConnection connection = open(host, fingerprint, pin, "/v1/files" + query);
+        try {
+            connection.setRequestMethod("GET");
+            connection.setReadTimeout((int) TimeUnit.SECONDS.toMillis(30));
+            int status = connection.getResponseCode();
+            if (status < 200 || status >= 300) {
+                throw new IOException(readError(connection, status));
+            }
+            try (InputStream input = connection.getInputStream();
+                    ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+                byte[] buffer = new byte[4096];
+                int count;
+                while ((count = input.read(buffer)) != -1) {
+                    output.write(buffer, 0, count);
+                }
+                return new JSONObject(output.toString(StandardCharsets.UTF_8));
+            } catch (org.json.JSONException error) {
+                throw new IOException("The PC returned an invalid file list.", error);
+            }
+        } finally {
+            connection.disconnect();
+        }
+    }
+
+    static long downloadPcFile(
+            String host, String fingerprint, String pin, String path,
+            ContentResolver resolver, Uri destination
+    ) throws Exception {
+        String query = "?path=" + URLEncoder.encode(path, "UTF-8");
+        HttpsURLConnection connection = open(
+                host, fingerprint, pin, "/v1/files/download" + query
+        );
+        try {
+            connection.setRequestMethod("GET");
+            connection.setReadTimeout((int) TimeUnit.MINUTES.toMillis(5));
+            int status = connection.getResponseCode();
+            if (status < 200 || status >= 300) {
+                throw new IOException(readError(connection, status));
+            }
+            long expectedLength = connection.getContentLengthLong();
+            long maxDownloadSize = 2L * 1024 * 1024 * 1024;
+            if (expectedLength > maxDownloadSize) {
+                throw new IOException("This PC file is larger than the 2 GB download limit.");
+            }
+            try (InputStream input = connection.getInputStream();
+                    OutputStream output = resolver.openOutputStream(destination, "w")) {
+                if (output == null) {
+                    throw new IOException("Android could not open the selected save location.");
+                }
+                byte[] buffer = new byte[64 * 1024];
+                long total = 0;
+                int count;
+                while ((count = input.read(buffer)) != -1) {
+                    total += count;
+                    if (total > maxDownloadSize) {
+                        throw new IOException("This PC file is larger than the 2 GB download limit.");
+                    }
+                    output.write(buffer, 0, count);
+                }
+                if (expectedLength >= 0 && total != expectedLength) {
+                    throw new IOException("The PC file download was incomplete.");
+                }
+                return total;
+            }
+        } finally {
+            connection.disconnect();
+        }
+    }
+
+    static JSONObject uploadPhoneFile(
+            String host, String fingerprint, String pin, String directory,
+            ContentResolver resolver, Uri source
+    ) throws Exception {
+        String name = null;
+        long size = -1;
+        try (android.database.Cursor cursor = resolver.query(
+                source,
+                new String[]{
+                        android.provider.OpenableColumns.DISPLAY_NAME,
+                        android.provider.OpenableColumns.SIZE
+                },
+                null, null, null
+        )) {
+            if (cursor != null && cursor.moveToFirst()) {
+                int nameColumn = cursor.getColumnIndex(
+                        android.provider.OpenableColumns.DISPLAY_NAME
+                );
+                int sizeColumn = cursor.getColumnIndex(
+                        android.provider.OpenableColumns.SIZE
+                );
+                if (nameColumn >= 0) {
+                    name = cursor.getString(nameColumn);
+                }
+                if (sizeColumn >= 0 && !cursor.isNull(sizeColumn)) {
+                    size = cursor.getLong(sizeColumn);
+                }
+            }
+        }
+        if (name == null || name.trim().isEmpty()) {
+            throw new IOException("Android could not read the selected file name.");
+        }
+        name = name.trim().replace('/', '_').replace('\\', '_');
+        if (name.startsWith(".")) {
+            name = "_" + name;
+        }
+        if (size < 0) {
+            throw new IOException(
+                    "This Android file provider does not report the file size; choose another file."
+            );
+        }
+        long maxUploadSize = 2L * 1024 * 1024 * 1024;
+        if (size > maxUploadSize) {
+            throw new IOException("Phone-to-PC uploads are limited to 2 GB per file.");
+        }
+        String query = "?directory=" + URLEncoder.encode(directory, "UTF-8")
+                + "&name=" + URLEncoder.encode(name, "UTF-8");
+        HttpsURLConnection connection = open(
+                host, fingerprint, pin, "/v1/files/upload" + query
+        );
+        try {
+            connection.setRequestMethod("POST");
+            connection.setDoOutput(true);
+            connection.setReadTimeout((int) TimeUnit.MINUTES.toMillis(5));
+            connection.setRequestProperty("Content-Type", "application/octet-stream");
+            connection.setFixedLengthStreamingMode(size);
+            try (InputStream input = resolver.openInputStream(source);
+                    OutputStream output = connection.getOutputStream()) {
+                if (input == null) {
+                    throw new IOException("Android could not open the selected phone file.");
+                }
+                byte[] buffer = new byte[64 * 1024];
+                long remaining = size;
+                while (remaining > 0) {
+                    int count = input.read(buffer, 0, (int) Math.min(buffer.length, remaining));
+                    if (count < 0) {
+                        throw new IOException("The phone file changed during upload.");
+                    }
+                    output.write(buffer, 0, count);
+                    remaining -= count;
+                }
+                if (input.read() != -1) {
+                    throw new IOException("The phone file changed during upload.");
+                }
+            }
+            int status = connection.getResponseCode();
+            if (status < 200 || status >= 300) {
+                throw new IOException(readError(connection, status));
+            }
+            try (InputStream input = connection.getInputStream();
+                    ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+                byte[] buffer = new byte[2048];
+                int count;
+                while ((count = input.read(buffer)) != -1) {
+                    output.write(buffer, 0, count);
+                }
+                return new JSONObject(output.toString(StandardCharsets.UTF_8));
+            } catch (org.json.JSONException error) {
+                throw new IOException("The PC returned an invalid upload response.", error);
             }
         } finally {
             connection.disconnect();
@@ -307,9 +598,12 @@ final class PcRemoteClient {
             String host, String fingerprint, String pin, String path
     ) throws Exception {
         String normalized = normalizeFingerprint(fingerprint);
+        if (normalized.matches("[a-z]{5}")) {
+            normalized = resolveFingerprintAlias(host, normalized, pin);
+        }
         if (!normalized.matches("[0-9a-f]{64}")) {
             throw new IllegalArgumentException(
-                    "Enter the 64-character SHA-256 certificate fingerprint shown on the PC."
+                    "Enter the five-letter PC fingerprint code or full SHA-256 fingerprint."
             );
         }
         if (!pin.matches("[0-9]{6}")) {
@@ -326,6 +620,95 @@ final class PcRemoteClient {
         connection.setRequestProperty("X-CAMREC-PIN", pin);
         connection.setRequestProperty("Cache-Control", "no-store");
         return connection;
+    }
+
+    private static String resolveFingerprintAlias(
+            String host, String alias, String pin
+    ) throws Exception {
+        if (!pin.matches("[0-9]{6}")) {
+            throw new IllegalArgumentException("Enter the six-digit PC remote session PIN.");
+        }
+        String cacheKey = host + ":" + alias;
+        String cachedFingerprint = FINGERPRINT_ALIASES.get(cacheKey);
+        if (cachedFingerprint != null) {
+            return cachedFingerprint;
+        }
+
+        SSLContext context = SSLContext.getInstance("TLS");
+        context.init(null, new TrustManager[]{new X509TrustManager() {
+            @Override
+            public void checkClientTrusted(X509Certificate[] chain, String authType)
+                    throws CertificateException {
+                throw new CertificateException("Client certificates are not used.");
+            }
+
+            @Override
+            public void checkServerTrusted(X509Certificate[] chain, String authType)
+                    throws CertificateException {
+                if (chain == null || chain.length == 0) {
+                    throw new CertificateException("The PC did not provide a TLS certificate.");
+                }
+            }
+
+            @Override
+            public X509Certificate[] getAcceptedIssuers() {
+                return new X509Certificate[0];
+            }
+        }}, null);
+
+        HttpsURLConnection connection = (HttpsURLConnection) new URL(
+                "https://" + host + ":28748/v1/fingerprint/" + alias
+        ).openConnection();
+        connection.setSSLSocketFactory(context.getSocketFactory());
+        connection.setHostnameVerifier((ignoredHost, session) -> true);
+        connection.setInstanceFollowRedirects(false);
+        connection.setConnectTimeout((int) TimeUnit.SECONDS.toMillis(5));
+        connection.setReadTimeout((int) TimeUnit.SECONDS.toMillis(8));
+        connection.setRequestProperty("X-CAMREC-PIN", pin);
+        connection.setRequestProperty("Cache-Control", "no-store");
+        try {
+            int status = connection.getResponseCode();
+            if (status < 200 || status >= 300) {
+                throw new IOException(readError(connection, status));
+            }
+            byte[] encodedCertificate = connection.getServerCertificates()[0].getEncoded();
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(encodedCertificate);
+            StringBuilder presentedFingerprint = new StringBuilder(64);
+            for (byte value : digest) {
+                presentedFingerprint.append(String.format(Locale.ROOT, "%02x", value & 0xff));
+            }
+            try (InputStream input = connection.getInputStream();
+                    ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+                byte[] buffer = new byte[1024];
+                int count;
+                while ((count = input.read(buffer)) != -1) {
+                    if (output.size() + count > 4096) {
+                        throw new IOException("The PC returned an oversized fingerprint response.");
+                    }
+                    output.write(buffer, 0, count);
+                }
+                JSONObject response = new JSONObject(output.toString(StandardCharsets.UTF_8));
+                String resolvedAlias = response.optString("alias", "");
+                String fingerprint = response.optString("fingerprint", "");
+                if (!alias.equals(resolvedAlias)
+                        || !fingerprint.matches("[0-9a-f]{64}")
+                        || !MessageDigest.isEqual(
+                                fingerprint.getBytes(StandardCharsets.US_ASCII),
+                                presentedFingerprint.toString()
+                                        .getBytes(StandardCharsets.US_ASCII)
+                        )) {
+                    throw new IOException(
+                            "The PC fingerprint code did not match its presented certificate."
+                    );
+                }
+                FINGERPRINT_ALIASES.put(cacheKey, fingerprint);
+                return fingerprint;
+            } catch (org.json.JSONException error) {
+                throw new IOException("The PC returned an invalid fingerprint response.", error);
+            }
+        } finally {
+            connection.disconnect();
+        }
     }
 
     private static String readError(HttpsURLConnection connection, int status) {

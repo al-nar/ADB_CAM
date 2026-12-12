@@ -137,6 +137,20 @@ case "$ACTION" in
         fi
         exec python3 "$SCRIPT_DIR/phone-file-manager.py"
         ;;
+    install)
+        if [[ ! -f "$SCRIPT_DIR/phone-install.py" ]]; then
+            echo "CAM_REC APK install command is not installed." >&2
+            exit 1
+        fi
+        exec python3 "$SCRIPT_DIR/phone-install.py" "${2:-}"
+        ;;
+    credentials)
+        if [[ ! -f "$SCRIPT_DIR/pc-credentials.py" ]]; then
+            echo "CAM_REC credential recovery tool is not installed." >&2
+            exit 1
+        fi
+        exec python3 "$SCRIPT_DIR/pc-credentials.py"
+        ;;
     connect)
         if [[ -z "${2:-}" || "$2" != *:* ]]; then
             echo "Usage: adb-cam connect IP:PORT" >&2
@@ -152,7 +166,7 @@ case "$ACTION" in
         adb devices -l
         ;;
     *)
-        echo "Usage: adb-cam {update|mirror [--port PORT]|service ACTION|files|devices|connect IP:PORT}" >&2
+        echo "Usage: cam install APK | cam credentials | adb-cam {update|mirror [--port PORT]|service ACTION|files|devices|connect IP:PORT}" >&2
         exit 2
         ;;
 esac

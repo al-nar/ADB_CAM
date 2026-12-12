@@ -12,12 +12,15 @@ import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
+import android.location.Address;
+import android.location.Geocoder;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.media.projection.MediaProjectionManager;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
 import android.os.Handler;
@@ -25,6 +28,9 @@ import android.os.Looper;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.MotionEvent;
+import android.view.ScaleGestureDetector;
+import android.view.ViewConfiguration;
 import android.view.Window;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityManager;
@@ -38,10 +44,10 @@ import android.widget.RadioButton;
 import android.widget.RadioGroup;
 import android.widget.ScrollView;
 import android.widget.TextView;
-import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 
 import java.util.ArrayList;
+import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -53,6 +59,8 @@ public final class MainActivity extends Activity {
     private static final int REQUEST_AUDIO_PERMISSION = 4102;
     private static final int REQUEST_CAMERA_PERMISSION = 4103;
     private static final int REQUEST_FILES_TREE = 4104;
+    private static final int REQUEST_PHONE_FILE_UPLOAD = 4105;
+    private static final int PC_FILE_PAGE_SIZE = 200;
     private static final int DEFAULT_MIRROR_PORT = 28743;
     static final String CAMERA_PREFERENCES = "camrec_camera";
     static final String CAMERA_REQUESTS_ENABLED = "camera_requests_enabled";
@@ -89,14 +97,52 @@ public final class MainActivity extends Activity {
     private TextView recorderControlStatus;
     private EditText pcFingerprintInput;
     private EditText pcRemotePinInput;
-    private EditText pcTextInput;
     private ImageView pcScreenImage;
     private ImageView pcFullscreenImage;
-    private float pcFullscreenZoom = 1.15f;
+    private float pcFullscreenZoom = 1f;
+    private float pcFullscreenPanX;
+    private float pcFullscreenPanY;
+    private boolean pcFullscreenIsCamera;
     private TextView pcScreenStatus;
     private TextView pcFullscreenStatus;
     private Button pcScreenButton;
     private Button pcFullscreenButton;
+    private Button pcLocationButton;
+    private TextView pcLocationStatus;
+    private android.webkit.WebView pcLocationMap;
+    private Button pcLocationMapFallbackButton;
+    private double pcLocationLatitude;
+    private double pcLocationLongitude;
+    private String pcLocationMapType = "m";
+    private final ArrayList<Button> pcLocationMapTypeButtons = new ArrayList<>();
+    private TextView pcFilesStatus;
+    private TextView pcFilesPath;
+    private LinearLayout pcFilesList;
+    private Button pcFilesUpButton;
+    private Button pcFilesRefreshButton;
+    private Button pcFilesUploadButton;
+    private String pcFilesCurrentPath = "";
+    private boolean pcFilesHasMore;
+    private boolean pcFilesLoading;
+    private boolean pcFilesUploading;
+    private int pcFilesLoadedCount;
+    private android.app.AlertDialog pcUploadDestinationDialog;
+    private TextView pcUploadDestinationLabel;
+    private TextView pcUploadDestinationStatus;
+    private LinearLayout pcUploadDestinationFolders;
+    private Button pcUploadDestinationUpButton;
+    private String pcUploadDestinationPath = "";
+    private boolean pcUploadDestinationLoading;
+    private ImageView pcCameraImage;
+    private TextView pcCameraStatus;
+    private Button pcCameraButton;
+    private Button pcCameraFullscreenButton;
+    private Button pcCameraZoomButton;
+    private boolean pcCameraZoomed;
+    private volatile boolean pcCameraActive;
+    private long pcCameraRetryDelayMs = 1200;
+    private final AtomicBoolean pcCameraRequestActive = new AtomicBoolean();
+    private final AtomicBoolean pcCameraHasFrame = new AtomicBoolean();
     private TextView pcPowerStatus;
     private EditText pcUnlockPasswordInput;
     private Button pcUnlockButton;
@@ -104,6 +150,10 @@ public final class MainActivity extends Activity {
     private TextView pcAppsStatus;
     private LinearLayout pcAppsList;
     private Button pcAppsRefreshButton;
+    private Button pcAppsHiddenToggle;
+    private EditText pcAppsSearchInput;
+    private org.json.JSONArray pcAppsData;
+    private boolean showHiddenPcApps;
     private boolean pcAppsLoading;
     private TextView pcWindowsStatus;
     private LinearLayout pcWindowsList;
@@ -115,7 +165,7 @@ public final class MainActivity extends Activity {
     private long pcScreenRetryDelayMs = 1200;
     private final AtomicBoolean pcScreenRequestActive = new AtomicBoolean();
     private final AtomicBoolean pcScreenHasFrame = new AtomicBoolean();
-    private final ExecutorService pcRemoteExecutor = Executors.newFixedThreadPool(2);
+    private final ExecutorService pcRemoteExecutor = Executors.newFixedThreadPool(4);
     private final Runnable pcScreenRefresh = new Runnable() {
         @Override
         public void run() {
@@ -135,7 +185,7 @@ public final class MainActivity extends Activity {
                             frame -> runOnUiThread(() -> {
                                 if (pcScreenActive && !isFinishing()) {
                                     pcScreenImage.setImageBitmap(frame);
-                                    if (pcFullscreenImage != null) {
+                                    if (pcFullscreenImage != null && !pcFullscreenIsCamera) {
                                         pcFullscreenImage.setImageBitmap(frame);
                                         applyPcFullscreenZoom(pcFullscreenImage);
                                     }
@@ -143,7 +193,7 @@ public final class MainActivity extends Activity {
                                     pcFullscreenButton.setEnabled(true);
                                     if (pcScreenHasFrame.compareAndSet(false, true)) {
                                         setPcScreenMessage(
-                                                "Secure live view · tap the screen to click",
+                                                "Secure live view · monitoring only",
                                                 ACCENT
                                         );
                                         try {
@@ -165,7 +215,7 @@ public final class MainActivity extends Activity {
                                     if (pcScreenStatus.getText().toString()
                                             .startsWith("Connection interrupted")) {
                                         setPcScreenMessage(
-                                                "Secure live view reconnected · tap to click",
+                                                "Secure live view reconnected · monitoring only",
                                                 ACCENT
                                         );
                                     }
@@ -195,12 +245,75 @@ public final class MainActivity extends Activity {
                             ? "PC screen stream ended. Tap Start to reconnect."
                             : PcRemoteClient.userMessage(error), WARNING);
                     pcScreenActive = false;
+                    clearPcScreenFrames();
                     pcScreenButton.setText("Start live PC screen");
                     if (pcFullscreenButton != null) {
                         pcFullscreenButton.setEnabled(false);
                     }
                     if (error != null) {
                         setStatus(PcRemoteClient.userMessage(error), false);
+                    }
+                });
+            });
+        }
+    };
+    private final Runnable pcCameraRefresh = new Runnable() {
+        @Override
+        public void run() {
+            if (!pcCameraActive || isFinishing() || isDestroyed()
+                    || !pcCameraRequestActive.compareAndSet(false, true)) {
+                return;
+            }
+            String host = hostInput.getText().toString().trim();
+            String fingerprint = pcFingerprintInput.getText().toString().trim();
+            String pin = currentPcSessionPin();
+            pcRemoteExecutor.execute(() -> {
+                Exception failure = null;
+                try {
+                    PcRemoteClient.streamCamera(
+                            host, fingerprint, pin,
+                            () -> pcCameraActive && !isFinishing(),
+                            frame -> runOnUiThread(() -> {
+                                if (pcCameraActive && !isFinishing()) {
+                                    pcCameraImage.setImageBitmap(frame);
+                                    if (pcFullscreenImage != null && pcFullscreenIsCamera) {
+                                        pcFullscreenImage.setImageBitmap(frame);
+                                        applyPcFullscreenZoom(pcFullscreenImage);
+                                    }
+                                    pcCameraRetryDelayMs = 1200;
+                                    if (pcCameraHasFrame.compareAndSet(false, true)) {
+                                        pcCameraFullscreenButton.setEnabled(true);
+                                        setPcCameraMessage("PC camera connected · live view", ACCENT);
+                                    }
+                                }
+                            })
+                    );
+                } catch (Exception error) {
+                    failure = error;
+                }
+                Exception error = failure;
+                runOnUiThread(() -> {
+                    pcCameraRequestActive.set(false);
+                    if (!pcCameraActive || isFinishing()) {
+                        return;
+                    }
+                    if (error != null && PcRemoteClient.isRetryable(error)) {
+                        long retryDelay = pcCameraRetryDelayMs;
+                        pcCameraRetryDelayMs = Math.min(15000, pcCameraRetryDelayMs * 2);
+                        setPcCameraMessage(
+                                "Connection interrupted. Reconnecting…", WARNING
+                        );
+                        uiHandler.postDelayed(pcCameraRefresh, retryDelay);
+                        return;
+                    }
+                    setPcCameraMessage(error == null
+                            ? "PC camera stream ended. Tap Start to reconnect."
+                            : PcRemoteClient.userMessage(error), WARNING);
+                    pcCameraActive = false;
+                    pcCameraImage.setImageDrawable(null);
+                    pcCameraButton.setText("Start PC camera");
+                    if (pcCameraFullscreenButton != null) {
+                        pcCameraFullscreenButton.setEnabled(false);
                     }
                 });
             });
@@ -217,6 +330,7 @@ public final class MainActivity extends Activity {
         @Override
         public void onReceive(Context context, Intent intent) {
             stopPcScreen();
+            stopPcCamera();
             boolean forgetRequested = intent.getBooleanExtra("forget_requested", false);
             boolean cleared = intent.getBooleanExtra("saved_data_cleared", false);
             if (forgetRequested) {
@@ -226,7 +340,7 @@ public final class MainActivity extends Activity {
                 }
             }
             setStatus(!forgetRequested
-                    ? "Disconnected. Saved PC pairing is kept; tap Connect to reconnect."
+                    ? "Disconnected"
                     : cleared
                             ? "Disconnected. Saved PC pairing forgotten."
                             : "Disconnected, but saved PC pairing could not be forgotten.",
@@ -321,9 +435,10 @@ public final class MainActivity extends Activity {
             ));
             tabButtons.add(tab);
         }
-        selectTab(savedInstanceState == null
+        int restoredTab = savedInstanceState == null
                 ? saved.getInt("selected_tab", 0)
-                : savedInstanceState.getInt("selected_tab", saved.getInt("selected_tab", 0)));
+                : savedInstanceState.getInt("selected_tab", saved.getInt("selected_tab", 0));
+        selectTab(getIntent().getIntExtra("open_tab", restoredTab));
 
         LinearLayout content = homeContent;
         TextView heading = text("Your phone on desktop", 25, TEXT, true);
@@ -335,7 +450,7 @@ public final class MainActivity extends Activity {
         content.addView(intro, matchWrap());
 
         LinearLayout connectionCard = addCard(content, "01  ·  CONNECT",
-                "Enter the PIN once. Disconnect to pause; reconnect anytime without re-entering it.");
+                "Reconnect automatically");
         hostInput = addField(connectionCard, "PC address",
                 initialHost,
                 android.text.InputType.TYPE_CLASS_TEXT
@@ -358,7 +473,7 @@ public final class MainActivity extends Activity {
                 new android.text.InputFilter.LengthFilter(6)
         });
         TextView pairingNote = text(
-                "Enter the 6-digit PC PIN. Screen mirroring uses port 28743; standby pairing uses port 28745 automatically.",
+                "",
                 11, MUTED, false
         );
         pairingNote.setPadding(0, dp(5), 0, 0);
@@ -381,7 +496,7 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams presenceActionsParams = matchWrap();
         presenceActionsParams.topMargin = dp(12);
         connectionCard.addView(presenceActions, presenceActionsParams);
-        connectButton = makeButton("Connect / reconnect", ACCENT, Color.rgb(7, 29, 32));
+        connectButton = makeButton("Connect", ACCENT, Color.rgb(7, 29, 32));
         presenceActions.addView(connectButton, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
         ));
@@ -394,7 +509,7 @@ public final class MainActivity extends Activity {
         connectButton.setOnClickListener(view -> connectInStandby());
         disconnectButton.setOnClickListener(view -> disconnectFromComputer());
         forgetConnectionButton = makeButton(
-                "Forget saved PC", Color.rgb(37, 49, 58), WARNING
+                "RM", Color.rgb(37, 49, 58), WARNING
         );
         LinearLayout.LayoutParams forgetConnectionParams = matchWrap();
         forgetConnectionParams.topMargin = dp(8);
@@ -412,11 +527,40 @@ public final class MainActivity extends Activity {
         cameraAccessButton.setOnClickListener(view -> toggleCameraRequests());
         phoneCameraCard.addView(cameraAccessButton, matchWrap());
 
-        addCard(cameraContent, "PC CAMERA",
-                "PC camera streaming is not available yet.");
+        LinearLayout pcCameraCard = addCard(cameraContent, "PC CAMERA",
+                "View the camera connected to the paired computer.");
+        pcCameraButton = makeButton("Start PC camera", ACCENT, Color.rgb(7, 29, 32));
+        pcCameraCard.addView(pcCameraButton, matchWrap());
+        pcCameraButton.setOnClickListener(view -> togglePcCamera());
+        pcCameraFullscreenButton = makeButton("Full screen", CARD, TEXT);
+        pcCameraFullscreenButton.setEnabled(false);
+        LinearLayout.LayoutParams cameraFullscreenParams = matchWrap();
+        cameraFullscreenParams.topMargin = dp(7);
+        pcCameraCard.addView(pcCameraFullscreenButton, cameraFullscreenParams);
+        pcCameraFullscreenButton.setOnClickListener(view -> showPcLiveFullscreen(true));
+        pcCameraZoomButton = makeButton("Zoom in", CARD, TEXT);
+        LinearLayout.LayoutParams pcCameraZoomParams = matchWrap();
+        pcCameraZoomParams.topMargin = dp(7);
+        pcCameraCard.addView(pcCameraZoomButton, pcCameraZoomParams);
+        pcCameraZoomButton.setEnabled(false);
+        pcCameraZoomButton.setOnClickListener(view -> togglePcCameraZoom());
+        pcCameraStatus = text("Connect in standby and enter the PC remote PIN to view its camera.",
+                12, MUTED, false);
+        pcCameraStatus.setPadding(0, dp(8), 0, 0);
+        pcCameraCard.addView(pcCameraStatus, matchWrap());
+        pcCameraImage = new ImageView(this);
+        pcCameraImage.setContentDescription("Live view of the paired PC camera");
+        pcCameraImage.setAdjustViewBounds(true);
+        pcCameraImage.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        pcCameraImage.setBackground(rounded(FIELD, dp(12), Color.rgb(43, 62, 73)));
+        LinearLayout.LayoutParams pcCameraImageParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(240)
+        );
+        pcCameraImageParams.topMargin = dp(10);
+        pcCameraCard.addView(pcCameraImage, pcCameraImageParams);
 
         LinearLayout recorderCard = addCard(cameraContent, "PC RECORDER",
-                "Choose a camera source and layout; confirm before recording or saving.");
+                "");
         LinearLayout recordingActions = addActionRow(recorderCard);
         addRecorderActionButton(recordingActions, "Start", "start");
         addRecorderActionButton(recordingActions, "Pause / Resume", "pause");
@@ -447,8 +591,8 @@ public final class MainActivity extends Activity {
         LinearLayout sessionCard = addCard(screenContent, "PHONE SCREEN SHARING",
                 "Approve screen sharing when you want to mirror.");
         TextView pairingPersistenceNote = text(
-                "Enter the PC PIN once. CAM_REC saves it securely and reuses it until you choose Forget saved PC. "
-                        + "Android may still ask you to approve screen sharing.",
+                ""
+                        ,
                 12, MUTED, false
         );
         pairingPersistenceNote.setPadding(0, 0, 0, dp(12));
@@ -466,23 +610,23 @@ public final class MainActivity extends Activity {
                 saved.edit().putBoolean("keep_awake", checked).apply());
         sessionCard.addView(keepAwake, matchWrap());
         TextView batteryNote = text(
-                "Standby keeps a small background connection active. Screen sharing uses more battery.",
+                "",
                 12, MUTED, false
         );
         batteryNote.setPadding(dp(34), 0, 0, dp(14));
         sessionCard.addView(batteryNote, matchWrap());
 
         Button connectForMirroringButton = makeButton(
-                "Connect / reconnect to PC", CARD, TEXT
+                "Connect", CARD, TEXT
         );
         LinearLayout.LayoutParams connectForMirroringParams = matchWrap();
         connectForMirroringParams.bottomMargin = dp(8);
         sessionCard.addView(connectForMirroringButton, connectForMirroringParams);
         connectForMirroringButton.setOnClickListener(view -> connectInStandby());
-        startButton = makeButton("Start mirroring", ACCENT, Color.rgb(7, 29, 32));
+        startButton = makeButton("Mirror", ACCENT, Color.rgb(7, 29, 32));
         startButton.setOnClickListener(view -> requestScreenCapture());
         sessionCard.addView(startButton, matchWrap());
-        stopButton = makeButton("Stop mirroring", Color.rgb(37, 49, 58), TEXT);
+        stopButton = makeButton("Stop", Color.rgb(37, 49, 58), TEXT);
         LinearLayout.LayoutParams stopParams = matchWrap();
         stopParams.topMargin = dp(9);
         sessionCard.addView(stopButton, stopParams);
@@ -493,12 +637,19 @@ public final class MainActivity extends Activity {
         sessionCard.addView(sessionStatus, matchWrap());
 
         LinearLayout pcScreenCard = addCard(screenContent, "REMOTE PC SCREEN",
-                "Enter the PC session PIN once; CAM_REC remembers it securely for remote control.");
+                "");
         pcFingerprintInput = addField(
-                pcScreenCard, "PC TLS certificate fingerprint", "",
+                pcScreenCard, "PC fingerprint code or SHA-256", "",
                 android.text.InputType.TYPE_CLASS_TEXT
                         | android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
         );
+        TextView fingerprintCodeNote = text(
+                "Enter the 5-letter code from cam credentials. First lookup uses the "
+                        + "PC remote PIN; later requests in this app session verify the full certificate.",
+                11, MUTED, false
+        );
+        fingerprintCodeNote.setPadding(0, dp(4), 0, dp(8));
+        pcScreenCard.addView(fingerprintCodeNote, matchWrap());
         String savedFingerprint = getPreferences(MODE_PRIVATE)
                 .getString("pc_tls_fingerprint", "");
         pcFingerprintInput.setText(remoteDraft.fingerprint.isEmpty()
@@ -524,23 +675,19 @@ public final class MainActivity extends Activity {
         };
         pcFingerprintInput.addTextChangedListener(remoteDraftWatcher);
         pcRemotePinInput.addTextChangedListener(remoteDraftWatcher);
-        pcScreenStatus = text(
-                pcRemoteSessionPin == null
-                        ? "Verify the PC fingerprint and enter its session PIN once."
-                        : "PC session PIN saved securely. Verify the fingerprint to connect.",
-                12, MUTED, false
-        );
+        pcScreenStatus = text("Live screen is view-only. Zoom is available in full screen.",
+                12, MUTED, false);
         pcScreenStatus.setPadding(0, dp(8), 0, dp(8));
         pcScreenCard.addView(pcScreenStatus, matchWrap());
         pcScreenButton = makeButton("Start live PC screen", ACCENT, Color.rgb(7, 29, 32));
         pcScreenCard.addView(pcScreenButton, matchWrap());
         pcScreenButton.setOnClickListener(view -> togglePcScreen());
-        pcFullscreenButton = makeButton("Full screen · landscape", CARD, TEXT);
+        pcFullscreenButton = makeButton("Full screen", CARD, TEXT);
         pcFullscreenButton.setEnabled(false);
         LinearLayout.LayoutParams fullscreenParams = matchWrap();
         fullscreenParams.topMargin = dp(8);
         pcScreenCard.addView(pcFullscreenButton, fullscreenParams);
-        pcFullscreenButton.setOnClickListener(view -> showPcScreenFullscreen());
+        pcFullscreenButton.setOnClickListener(view -> showPcLiveFullscreen(false));
         pcScreenImage = new ImageView(this);
         pcScreenImage.setContentDescription("Live view of the paired PC screen");
         pcScreenImage.setAdjustViewBounds(true);
@@ -551,64 +698,77 @@ public final class MainActivity extends Activity {
         );
         screenImageParams.topMargin = dp(10);
         pcScreenCard.addView(pcScreenImage, screenImageParams);
-        pcScreenImage.setOnTouchListener((view, event) -> {
-            if (event.getAction() == android.view.MotionEvent.ACTION_UP) {
-                sendPcScreenClick(event.getX(), event.getY());
-            }
-            return true;
-        });
-        LinearLayout keyboardRow = addActionRow(pcScreenCard);
-        addPcKeyButton(keyboardRow, "Enter", "ENTER");
-        addPcKeyButton(keyboardRow, "Tab", "TAB");
-        addPcKeyButton(keyboardRow, "Esc", "ESCAPE");
-        LinearLayout arrowRow = addActionRow(pcScreenCard);
-        addPcKeyButton(arrowRow, "↑", "UP");
-        addPcKeyButton(arrowRow, "↓", "DOWN");
-        addPcKeyButton(arrowRow, "←", "LEFT");
-        addPcKeyButton(arrowRow, "→", "RIGHT");
-        pcTextInput = addField(
-                pcScreenCard, "Type text on the PC (not saved)", "",
-                android.text.InputType.TYPE_CLASS_TEXT
+        LinearLayout pcLocationCard = addCard(screenContent, "PC LOCATION",
+                "Request the computer’s location once. No background tracking.");
+        TextView pcLocationNote = text(
+                "Uses the PC location service; place names use Android’s system geocoder.",
+                12, MUTED, false
         );
-        pcTextInput.setFilters(new android.text.InputFilter[]{
-                new android.text.InputFilter.LengthFilter(500)
-        });
-        pcTextInput.setImeOptions(EditorInfo.IME_ACTION_SEND);
-        pcTextInput.setOnEditorActionListener((field, actionId, event) -> {
-            if (actionId == EditorInfo.IME_ACTION_SEND
-                    || (event != null && event.getKeyCode() == android.view.KeyEvent.KEYCODE_ENTER
-                    && event.getAction() == android.view.KeyEvent.ACTION_UP)) {
-                sendPcText(pcTextInput);
-                return true;
+        pcLocationNote.setPadding(0, 0, 0, dp(8));
+        pcLocationCard.addView(pcLocationNote, matchWrap());
+        pcLocationButton = makeButton("Find PC location", CARD, TEXT);
+        pcLocationCard.addView(pcLocationButton, matchWrap());
+        pcLocationButton.setOnClickListener(view -> findPcLocation());
+        pcLocationStatus = text("Location has not been requested.", 12, MUTED, false);
+        pcLocationStatus.setTextIsSelectable(true);
+        pcLocationStatus.setPadding(0, dp(8), 0, 0);
+        pcLocationCard.addView(pcLocationStatus, matchWrap());
+        pcLocationMap = new android.webkit.WebView(this);
+        pcLocationMap.setBackgroundColor(FIELD);
+        pcLocationMap.getSettings().setJavaScriptEnabled(true);
+        pcLocationMap.getSettings().setDomStorageEnabled(true);
+        pcLocationMap.getSettings().setAllowFileAccess(false);
+        pcLocationMap.getSettings().setAllowContentAccess(false);
+        pcLocationMap.setWebViewClient(new android.webkit.WebViewClient() {
+            @Override
+            public void onReceivedError(
+                    android.webkit.WebView view,
+                    android.webkit.WebResourceRequest request,
+                    android.webkit.WebResourceError error
+            ) {
+                if (request.isForMainFrame()) {
+                    pcLocationStatus.setText(
+                            "Google Maps could not load here. Use the button below to open it."
+                    );
+                    pcLocationStatus.setTextColor(MUTED);
+                }
             }
-            return false;
         });
-        Button typeTextButton = makeButton("Send text", CARD, TEXT);
-        pcScreenCard.addView(typeTextButton, matchWrap());
-        typeTextButton.setOnClickListener(view -> sendPcText());
-        Button openKeyboardButton = makeButton("Open keyboard", CARD, TEXT);
-        LinearLayout.LayoutParams keyboardParams = matchWrap();
-        keyboardParams.topMargin = dp(7);
-        pcScreenCard.addView(openKeyboardButton, keyboardParams);
-        openKeyboardButton.setOnClickListener(view -> {
-            pcTextInput.requestFocus();
-            InputMethodManager keyboard =
-                    (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
-            if (keyboard != null) {
-                keyboard.showSoftInput(pcTextInput, InputMethodManager.SHOW_IMPLICIT);
-            }
-        });
+        pcLocationMap.setVisibility(View.GONE);
+        LinearLayout.LayoutParams mapParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(250)
+        );
+        mapParams.topMargin = dp(8);
+        pcLocationCard.addView(pcLocationMap, mapParams);
+        TextView mapTypeLabel = text("MAP VIEW", 11, MUTED, true);
+        mapTypeLabel.setPadding(0, dp(7), 0, dp(3));
+        pcLocationCard.addView(mapTypeLabel, matchWrap());
+        LinearLayout mapTypeRow = addActionRow(pcLocationCard);
+        addPcLocationMapTypeButton(mapTypeRow, "Road", "m");
+        addPcLocationMapTypeButton(mapTypeRow, "Satellite", "k");
+        addPcLocationMapTypeButton(mapTypeRow, "Terrain", "p");
+        addPcLocationMapTypeButton(mapTypeRow, "Hybrid", "h");
+        pcLocationMapFallbackButton = makeButton("Open in Google Maps", CARD, TEXT);
+        pcLocationMapFallbackButton.setVisibility(View.GONE);
+        pcLocationCard.addView(pcLocationMapFallbackButton, matchWrap());
+        pcLocationMapFallbackButton.setOnClickListener(view -> openPcLocationInMaps());
+        TextView mapPrivacyNote = text(
+                "Google Maps imagery; displaying this location sends its coordinates to Google.",
+                11, MUTED, false
+        );
+        mapPrivacyNote.setPadding(0, dp(4), 0, 0);
+        pcLocationCard.addView(mapPrivacyNote, matchWrap());
         LinearLayout powerCard = addCard(powerContent, "PC POWER & ACCOUNT",
                 "Lock, wake, or request a one-time phone unlock.");
         TextView powerSetupNote = text(
-                "Password is sent only to a locked X11 screen; Linux verifies it. Never saved.",
+                "",
                 12, MUTED, false
         );
         powerSetupNote.setPadding(0, 0, 0, dp(5));
         powerCard.addView(powerSetupNote, matchWrap());
         pcUnlockPasswordInput = addField(
                 powerCard,
-                "Linux password (used once)",
+                "Linux password",
                 "",
                 android.text.InputType.TYPE_CLASS_TEXT
                         | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
@@ -624,8 +784,7 @@ public final class MainActivity extends Activity {
         powerCard.addView(pcUnlockButton, matchWrap());
         pcUnlockButton.setOnClickListener(view -> confirmPcUnlock());
         TextView passwordChangeNote = text(
-                "Follow the Linux passwd sequence: current password, new password, then "
-                        + "confirmation. Entries are sent once, then cleared.",
+                "",
                 11, MUTED, false
         );
         passwordChangeNote.setPadding(0, dp(4), 0, dp(5));
@@ -644,15 +803,15 @@ public final class MainActivity extends Activity {
         LinearLayout wakeRow = addActionRow(powerCard);
         addPcPowerButton(wakeRow, "Wake / show sign-in", "wake", false);
         LinearLayout phoneFilesCard = addCard(filesContent, "PHONE FILE ACCESS",
-                "Grant access to a shared phone folder so the PC can manage its files.");
-        phoneFilesButton = makeButton("Choose shared files folder", CARD, TEXT);
+                "");
+        phoneFilesButton = makeButton("Choose Folder", CARD, TEXT);
         phoneFilesCard.addView(phoneFilesButton, matchWrap());
         phoneFilesButton.setOnClickListener(view -> chooseSharedFilesFolder());
         phoneFilesStatus = text("", 12, MUTED, false);
         phoneFilesStatus.setPadding(0, dp(7), 0, 0);
         phoneFilesStatus.setText(PhoneFileAccess.hasFolderAccess(this)
-                ? "Shared folder access is ready for the PC."
-                : "Choose a shared folder to grant access.");
+                ? "Ready."
+                : "Grant access.");
         phoneFilesCard.addView(phoneFilesStatus, matchWrap());
         LinearLayout appCard = addCard(appsContent, "PC APPS & WINDOWS",
                 "Open installed apps or close an open window.");
@@ -674,6 +833,28 @@ public final class MainActivity extends Activity {
         pcAppsRefreshButton = makeButton("Load installed apps", CARD, TEXT);
         appCard.addView(pcAppsRefreshButton, matchWrap());
         pcAppsRefreshButton.setOnClickListener(view -> refreshPcApps());
+        pcAppsSearchInput = addField(
+                appCard, "Search Linux apps", "",
+                android.text.InputType.TYPE_CLASS_TEXT
+        );
+        pcAppsSearchInput.addTextChangedListener(new android.text.TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence value, int start, int count, int after) {}
+
+            @Override
+            public void onTextChanged(CharSequence value, int start, int before, int count) {
+                renderPcApps();
+            }
+
+            @Override
+            public void afterTextChanged(android.text.Editable value) {}
+        });
+        pcAppsHiddenToggle = makeButton("Show hidden apps", CARD, TEXT);
+        appCard.addView(pcAppsHiddenToggle, matchWrap());
+        pcAppsHiddenToggle.setOnClickListener(view -> {
+            showHiddenPcApps = !showHiddenPcApps;
+            renderPcApps();
+        });
         pcAppsStatus = text("Connect the live PC screen to continue.", 12, MUTED, false);
         pcAppsStatus.setPadding(0, dp(8), 0, dp(5));
         appCard.addView(pcAppsStatus, matchWrap());
@@ -693,9 +874,41 @@ public final class MainActivity extends Activity {
         pcDiagnosticsStatus.setTextIsSelectable(true);
         pcDiagnosticsStatus.setPadding(0, dp(7), 0, dp(3));
         appCard.addView(pcDiagnosticsStatus, matchWrap());
-        addCard(filesContent, "PC FILES", "PC file access is not available yet.");
-        addCard(homeContent, "PC PROMPTS",
-                "PC prompts will appear here in a future update.");
+        LinearLayout androidToolsCard = addCard(appsContent, "ANDROID DEVICE TOOLS",
+                "Install apps, manage launchers, share files, and inspect this phone.");
+        Button openAndroidTools = makeButton("Open Android device tools", CARD, ACCENT);
+        androidToolsCard.addView(openAndroidTools, matchWrap());
+        openAndroidTools.setOnClickListener(view ->
+                startActivity(new Intent(this, AndroidToolsActivity.class)));
+        LinearLayout pcFilesCard = addCard(filesContent, "PC FILES",
+                "Download PC files to Downloads/CAM_REC or send phone files to the open PC folder.");
+        LinearLayout pcFilesActions = addActionRow(pcFilesCard);
+        pcFilesUpButton = makeButton("Up", CARD, TEXT);
+        pcFilesRefreshButton = makeButton("Refresh", CARD, TEXT);
+        pcFilesActions.addView(pcFilesUpButton, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+        ));
+        LinearLayout.LayoutParams refreshParams = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+        );
+        refreshParams.leftMargin = dp(6);
+        pcFilesActions.addView(pcFilesRefreshButton, refreshParams);
+        pcFilesUploadButton = makeButton("Send from phone", ACCENT, Color.rgb(7, 29, 32));
+        pcFilesCard.addView(pcFilesUploadButton, matchWrap());
+        pcFilesUploadButton.setOnClickListener(view -> choosePhoneFilesForUpload());
+        pcFilesPath = text("PC home folder", 12, MUTED, false);
+        pcFilesPath.setPadding(0, dp(6), 0, dp(4));
+        pcFilesCard.addView(pcFilesPath, matchWrap());
+        pcFilesStatus = text("Connect the secure PC session to browse files.", 12, MUTED, false);
+        pcFilesStatus.setPadding(0, dp(4), 0, dp(7));
+        pcFilesCard.addView(pcFilesStatus, matchWrap());
+        pcFilesList = new LinearLayout(this);
+        pcFilesList.setOrientation(LinearLayout.VERTICAL);
+        pcFilesCard.addView(pcFilesList, matchWrap());
+        pcFilesRefreshButton.setOnClickListener(view -> loadPcFiles(false));
+        pcFilesUpButton.setOnClickListener(view -> navigatePcFilesUp());
+        addCard(homeContent, "",
+                "");
 
         LinearLayout statusCard = new LinearLayout(this);
         statusCard.setGravity(Gravity.CENTER_VERTICAL);
@@ -813,13 +1026,22 @@ public final class MainActivity extends Activity {
             tab.setSelected(selected);
         }
         if (index == 4 && !currentPcSessionPin().isEmpty()) {
-            if (pcAppsList != null && pcAppsList.getChildCount() == 0 && !pcAppsLoading) {
+            if (pcAppsList != null && pcAppsData == null && !pcAppsLoading) {
                 refreshPcApps();
             }
             if (pcWindowsList != null && pcWindowsList.getChildCount() == 0
                     && !pcWindowsLoading) {
                 refreshPcWindows();
             }
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (intent != null && intent.hasExtra("open_tab")) {
+            selectTab(intent.getIntExtra("open_tab", 0));
         }
     }
 
@@ -989,38 +1211,6 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void addPcKeyButton(LinearLayout row, String label, String key) {
-        addPcKeyButton(row, label, key, false);
-    }
-
-    private void addPcKeyButton(
-            LinearLayout row, String label, String key, boolean compact
-    ) {
-        Button button = makeButton(label, CARD, TEXT);
-        if (compact) {
-            compactFullscreenButton(button);
-        } else {
-            button.setTextSize(12);
-        }
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                0, compact ? dp(36) : ViewGroup.LayoutParams.WRAP_CONTENT, 1f
-        );
-        if (row.getChildCount() > 0) {
-            params.leftMargin = dp(6);
-        }
-        row.addView(button, params);
-        button.setOnClickListener(view -> {
-            JSONObject request = new JSONObject();
-            try {
-                request.put("action", "key");
-                request.put("key", key);
-                sendPcInput(request);
-            } catch (org.json.JSONException error) {
-                setStatus("Could not prepare the PC key action.", false);
-            }
-        });
-    }
-
     private void compactFullscreenButton(Button button) {
         button.setTextSize(10);
         button.setPadding(dp(3), 0, dp(3), 0);
@@ -1032,7 +1222,7 @@ public final class MainActivity extends Activity {
             stopPcScreen();
             return;
         }
-        if (!isValidIpv4Address(hostInput.getText().toString().trim())) {
+        if (!isValidPcAddress(hostInput.getText().toString().trim())) {
             setStatus("Enter the PC address on the Home tab first.", false);
             return;
         }
@@ -1064,6 +1254,7 @@ public final class MainActivity extends Activity {
     private void stopPcScreen() {
         pcScreenActive = false;
         uiHandler.removeCallbacks(pcScreenRefresh);
+        clearPcScreenFrames();
         if (pcScreenButton != null) {
             pcScreenButton.setText("Start live PC screen");
         }
@@ -1075,136 +1266,86 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void sendPcScreenClick(float viewX, float viewY) {
-        sendPcScreenClick(pcScreenImage, viewX, viewY);
-    }
-
-    private void sendPcScreenClick(ImageView image, float viewX, float viewY) {
-        if (!pcScreenActive) {
-            return;
+    private void clearPcScreenFrames() {
+        pcScreenHasFrame.set(false);
+        if (pcScreenImage != null) {
+            pcScreenImage.setImageDrawable(null);
         }
-        Bitmap frame = image.getDrawable() instanceof android.graphics.drawable.BitmapDrawable
-                ? ((android.graphics.drawable.BitmapDrawable) image.getDrawable()).getBitmap()
-                : null;
-        if (frame == null || image.getWidth() == 0 || image.getHeight() == 0) {
-            return;
-        }
-        float x;
-        float y;
-        if (image.getScaleType() == ImageView.ScaleType.MATRIX) {
-            android.graphics.Matrix inverse = new android.graphics.Matrix();
-            if (!image.getImageMatrix().invert(inverse)) {
-                return;
-            }
-            float[] sourcePoint = {viewX, viewY};
-            inverse.mapPoints(sourcePoint);
-            x = sourcePoint[0] / frame.getWidth();
-            y = sourcePoint[1] / frame.getHeight();
-        } else {
-            float scale = Math.min(
-                    image.getWidth() / (float) frame.getWidth(),
-                    image.getHeight() / (float) frame.getHeight()
-            );
-            float shownWidth = frame.getWidth() * scale;
-            float shownHeight = frame.getHeight() * scale;
-            float left = (image.getWidth() - shownWidth) / 2f;
-            float top = (image.getHeight() - shownHeight) / 2f;
-            x = (viewX - left) / shownWidth;
-            y = (viewY - top) / shownHeight;
-        }
-        if (x < 0f || x > 1f || y < 0f || y > 1f) {
-            return;
-        }
-        JSONObject request = new JSONObject();
-        try {
-            request.put("action", "click");
-            request.put("x", x);
-            request.put("y", y);
-            sendPcInput(request);
-        } catch (org.json.JSONException error) {
-            setStatus("Could not prepare the PC click.", false);
+        if (pcFullscreenImage != null && !pcFullscreenIsCamera) {
+            pcFullscreenImage.setImageDrawable(null);
         }
     }
 
-    private void sendPcText() {
-        sendPcText(pcTextInput);
-    }
-
-    private void sendPcText(EditText input) {
-        String text = input.getText().toString();
-        if (text.isEmpty()) {
-            input.setError("Enter text to send");
+    private void togglePcCamera() {
+        if (pcCameraActive) {
+            stopPcCamera();
             return;
         }
-        JSONObject request = new JSONObject();
-        try {
-            request.put("action", "text");
-            request.put("text", text);
-        } catch (org.json.JSONException error) {
-            setStatus("Could not prepare the PC text input.", false);
+        if (!isValidPcAddress(hostInput.getText().toString().trim())) {
+            setStatus("Enter the PC address on the Home tab first.", false);
             return;
         }
-        input.setText("");
-        sendPcInput(request, input, text);
-        input.requestFocus();
-        input.postDelayed(() -> {
-            InputMethodManager keyboard =
-                    (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
-            if (keyboard != null && !isFinishing() && !isDestroyed()) {
-                keyboard.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT);
-            }
-        }, 150);
-    }
-
-    private void sendPcInput(JSONObject request) {
-        sendPcInput(request, null, null);
-    }
-
-    private void sendPcInput(JSONObject request, EditText retryInput, String originalText) {
-        String host = hostInput.getText().toString().trim();
-        String fingerprint = pcFingerprintInput.getText().toString().trim();
         String pin = currentPcSessionPin();
-        if (pin.isEmpty()) {
-            restorePcTextInput(retryInput, originalText);
-            showPcScreenError("Connect the live PC screen first to authorize remote input.");
+        if (!pin.matches("[0-9]{6}")) {
+            setStatus("Enter the six-digit PC session PIN shown in its terminal.", false);
             return;
         }
-        try {
-            pcRemoteExecutor.execute(() -> {
-            Exception failure = null;
-            try {
-                PcRemoteClient.sendInput(host, fingerprint, pin, request);
-            } catch (Exception error) {
-                failure = error;
-            }
-            Exception error = failure;
-            runOnUiThread(() -> {
-                if (isFinishing() || isDestroyed()) {
-                    return;
-                }
-                if (error == null) {
-                    setPcScreenMessage("PC input sent securely.", ACCENT);
-                } else {
-                    String message = PcRemoteClient.userMessage(error);
-                    setPcScreenMessage(message, WARNING);
-                    setStatus(message, false);
-                    if (retryInput != null) {
-                        retryInput.setText(originalText);
-                        retryInput.setSelection(originalText.length());
-                    }
-                }
-            });
-            });
-        } catch (java.util.concurrent.RejectedExecutionException error) {
-            restorePcTextInput(retryInput, originalText);
-            showPcScreenError("PC control is unavailable because the app is closing.");
+        String fingerprint = PcRemoteClient.normalizeFingerprint(
+                pcFingerprintInput.getText().toString()
+        );
+        if (!fingerprint.matches("[0-9a-f]{64}")) {
+            setStatus("Copy and verify the PC TLS fingerprint before connecting.", false);
+            return;
+        }
+        getPreferences(MODE_PRIVATE).edit()
+                .putString("pc_tls_fingerprint", fingerprint)
+                .apply();
+        pcRemoteSessionPin = pin;
+        pcCameraActive = true;
+        pcCameraRetryDelayMs = 1200;
+        pcCameraHasFrame.set(false);
+        pcCameraButton.setText("Stop PC camera");
+        pcCameraZoomButton.setEnabled(true);
+        pcCameraFullscreenButton.setEnabled(false);
+        setPcCameraMessage("Connecting securely to the PC camera…", WARNING);
+        uiHandler.removeCallbacks(pcCameraRefresh);
+        uiHandler.post(pcCameraRefresh);
+    }
+
+    private void stopPcCamera() {
+        pcCameraActive = false;
+        uiHandler.removeCallbacks(pcCameraRefresh);
+        if (pcCameraImage != null) {
+            pcCameraImage.setImageDrawable(null);
+        }
+        if (pcFullscreenImage != null && pcFullscreenIsCamera) {
+            pcFullscreenImage.setImageDrawable(null);
+        }
+        if (pcCameraButton != null) {
+            pcCameraButton.setText("Start PC camera");
+        }
+        if (pcCameraZoomButton != null) {
+            pcCameraZoomButton.setEnabled(false);
+        }
+        if (pcCameraFullscreenButton != null) {
+            pcCameraFullscreenButton.setEnabled(false);
+        }
+        if (pcCameraStatus != null) {
+            setPcCameraMessage("PC camera view stopped.", MUTED);
         }
     }
 
-    private void restorePcTextInput(EditText input, String text) {
-        if (input != null && text != null) {
-            input.setText(text);
-            input.setSelection(text.length());
+    private void togglePcCameraZoom() {
+        pcCameraZoomed = !pcCameraZoomed;
+        pcCameraImage.setScaleType(pcCameraZoomed
+                ? ImageView.ScaleType.CENTER_CROP : ImageView.ScaleType.FIT_CENTER);
+        pcCameraZoomButton.setText(pcCameraZoomed ? "Fit to screen" : "Zoom in");
+    }
+
+    private void setPcCameraMessage(String message, int color) {
+        if (pcCameraStatus != null) {
+            pcCameraStatus.setText(message);
+            pcCameraStatus.setTextColor(color);
         }
     }
 
@@ -1217,13 +1358,21 @@ public final class MainActivity extends Activity {
         return pcRemoteSessionPin == null ? "" : pcRemoteSessionPin;
     }
 
-    private void showPcScreenFullscreen() {
-        if (pcScreenImage.getDrawable() == null) {
-            showPcScreenError("Start the live PC screen before opening full screen.");
+    private void showPcLiveFullscreen(boolean camera) {
+        ImageView sourceImage = camera ? pcCameraImage : pcScreenImage;
+        if (sourceImage == null || sourceImage.getDrawable() == null) {
+            if (camera) {
+                setPcCameraMessage("Start the PC camera before opening full screen.", WARNING);
+            } else {
+                showPcScreenError("Start the live PC screen before opening full screen.");
+            }
             return;
         }
         orientationBeforeFullscreen = getRequestedOrientation();
         pcFullscreenZoom = 1f;
+        pcFullscreenPanX = 0f;
+        pcFullscreenPanY = 0f;
+        pcFullscreenIsCamera = camera;
         setRequestedOrientation(
                 android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         );
@@ -1237,243 +1386,154 @@ public final class MainActivity extends Activity {
         chrome.setBackgroundColor(Color.argb(220, 11, 17, 24));
         LinearLayout toolbar = new LinearLayout(this);
         toolbar.setGravity(Gravity.CENTER_VERTICAL);
-        TextView title = text("LIVE PC SCREEN", 12, ACCENT, true);
+        TextView title = text(
+                camera ? "LIVE PC CAMERA · VIEW ONLY" : "LIVE PC SCREEN · VIEW ONLY",
+                12, ACCENT, true
+        );
         toolbar.addView(title, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
         ));
         Button close = makeButton("Done", CARD, TEXT);
         Button zoom = makeButton("Zoom in", CARD, TEXT);
-        Button hideControls = makeButton("Hide controls", CARD, TEXT);
         compactFullscreenButton(close);
         compactFullscreenButton(zoom);
-        compactFullscreenButton(hideControls);
         toolbar.addView(zoom, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ));
-        toolbar.addView(hideControls, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ));
         toolbar.addView(close, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ));
         chrome.addView(toolbar, matchWrap());
-        pcFullscreenStatus = text("Secure PC session", 11, MUTED, false);
+        pcFullscreenStatus = text("Tap image to show controls · pinch to zoom", 11, MUTED, false);
         pcFullscreenStatus.setPadding(dp(2), 0, dp(2), dp(3));
         chrome.addView(pcFullscreenStatus, matchWrap());
 
         ImageView image = new ImageView(this);
         pcFullscreenImage = image;
-        image.setImageDrawable(pcScreenImage.getDrawable());
-        image.setContentDescription("Full-screen live view of the paired PC");
+        image.setImageDrawable(sourceImage.getDrawable());
+        image.setContentDescription(
+                camera
+                        ? "View-only PC camera. Pinch to zoom and drag to pan."
+                        : "View-only PC screen. Pinch to zoom and drag to pan; no PC input is sent."
+        );
         image.setScaleType(ImageView.ScaleType.MATRIX);
         layout.addView(image, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
         ));
+        Handler fullscreenHandler = new Handler(Looper.getMainLooper());
+        Runnable hideChrome = () -> chrome.animate()
+                .alpha(0f)
+                .setDuration(180)
+                .withEndAction(() -> chrome.setVisibility(View.GONE))
+                .start();
+        Runnable scheduleChromeHide = () -> {
+            fullscreenHandler.removeCallbacks(hideChrome);
+            fullscreenHandler.postDelayed(hideChrome, 3500);
+        };
+        updateFullscreenZoomLabel(zoom);
         zoom.setOnClickListener(view -> {
-            pcFullscreenZoom = pcFullscreenZoom > 1f ? 1f : 1.15f;
-            zoom.setText(pcFullscreenZoom > 1f ? "Zoom 1.15×" : "Zoom in");
+            pcFullscreenZoom = pcFullscreenZoom >= 3f ? 1f
+                    : pcFullscreenZoom >= 2f ? 3f
+                    : pcFullscreenZoom > 1f ? 2f : 1.5f;
+            if (pcFullscreenZoom == 1f) {
+                pcFullscreenPanX = 0f;
+                pcFullscreenPanY = 0f;
+            }
+            zoom.setText(pcFullscreenZoom >= 3f ? "Fit"
+                    : "Zoom " + (pcFullscreenZoom == 1.5f
+                            ? "2×" : pcFullscreenZoom == 2f ? "3×" : "1.5×"));
             applyPcFullscreenZoom(image);
+            scheduleChromeHide.run();
         });
+        ScaleGestureDetector scaleDetector = new ScaleGestureDetector(
+                this, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                    @Override
+                    public boolean onScale(ScaleGestureDetector detector) {
+                        pcFullscreenZoom = Math.max(1f, Math.min(
+                                4f, pcFullscreenZoom * detector.getScaleFactor()
+                        ));
+                        if (pcFullscreenZoom <= 1f) {
+                            pcFullscreenPanX = 0f;
+                            pcFullscreenPanY = 0f;
+                        }
+                        updateFullscreenZoomLabel(zoom);
+                        applyPcFullscreenZoom(image);
+                        return true;
+                    }
+                }
+        );
+        int touchSlop = ViewConfiguration.get(this).getScaledTouchSlop();
+        float[] lastTouch = new float[2];
+        float[] touchOrigin = new float[2];
+        boolean[] touchMoved = {false};
+        boolean[] gestureScaled = {false};
         image.setOnTouchListener((view, event) -> {
-            if (event.getAction() == android.view.MotionEvent.ACTION_UP) {
-                sendPcScreenClick(image, event.getX(), event.getY());
+            if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                lastTouch[0] = event.getX();
+                lastTouch[1] = event.getY();
+                touchOrigin[0] = event.getX();
+                touchOrigin[1] = event.getY();
+                touchMoved[0] = false;
+                gestureScaled[0] = false;
+            }
+            scaleDetector.onTouchEvent(event);
+            if (event.getPointerCount() > 1) {
+                gestureScaled[0] = true;
+            }
+            if (event.getActionMasked() == MotionEvent.ACTION_MOVE
+                    && event.getPointerCount() == 1
+                    && pcFullscreenZoom > 1f) {
+                float deltaX = event.getX() - lastTouch[0];
+                float deltaY = event.getY() - lastTouch[1];
+                if (Math.abs(event.getX() - touchOrigin[0]) > touchSlop
+                        || Math.abs(event.getY() - touchOrigin[1]) > touchSlop) {
+                    touchMoved[0] = true;
+                }
+                if (touchMoved[0]) {
+                    pcFullscreenPanX += deltaX;
+                    pcFullscreenPanY += deltaY;
+                    applyPcFullscreenZoom(image);
+                }
+                lastTouch[0] = event.getX();
+                lastTouch[1] = event.getY();
+            } else if (event.getActionMasked() == MotionEvent.ACTION_UP) {
+                if (!touchMoved[0] && !gestureScaled[0]) {
+                    if (chrome.getVisibility() == View.VISIBLE) {
+                        fullscreenHandler.removeCallbacks(hideChrome);
+                        chrome.setVisibility(View.GONE);
+                    } else {
+                        chrome.setAlpha(0f);
+                        chrome.setVisibility(View.VISIBLE);
+                        chrome.animate().alpha(1f).setDuration(180).start();
+                        scheduleChromeHide.run();
+                    }
+                } else {
+                    scheduleChromeHide.run();
+                }
             }
             return true;
-        });
-
-        LinearLayout controls = new LinearLayout(this);
-        controls.setOrientation(LinearLayout.VERTICAL);
-        controls.setPadding(dp(6), dp(3), dp(6), dp(4));
-        controls.setBackgroundColor(Color.argb(220, 11, 17, 24));
-        LinearLayout navigation = addActionRow(controls);
-        ((LinearLayout.LayoutParams) navigation.getLayoutParams()).topMargin = dp(2);
-        navigation.setClipChildren(false);
-        navigation.setClipToPadding(false);
-        addPcKeyButton(navigation, "↑", "UP", true);
-        addPcKeyButton(navigation, "↓", "DOWN", true);
-        addPcKeyButton(navigation, "←", "LEFT", true);
-        addPcKeyButton(navigation, "→", "RIGHT", true);
-        addPcKeyButton(navigation, "Enter", "ENTER", true);
-        addPcKeyButton(navigation, "Tab", "TAB", true);
-        addPcKeyButton(navigation, "Esc", "ESCAPE", true);
-        addPcKeyButton(navigation, "⌫", "BACKSPACE", true);
-
-        LinearLayout typing = new LinearLayout(this);
-        LinearLayout.LayoutParams typingParams = matchWrap();
-        typingParams.topMargin = dp(2);
-        controls.addView(typing, typingParams);
-        typing.setGravity(Gravity.CENTER_VERTICAL);
-        typing.setOrientation(LinearLayout.HORIZONTAL);
-        EditText textInput = new EditText(this);
-        textInput.setSingleLine(true);
-        textInput.setHint("Type on PC (not saved)");
-        textInput.setTextColor(TEXT);
-        textInput.setHintTextColor(MUTED);
-        textInput.setTextSize(13);
-        textInput.setInputType(android.text.InputType.TYPE_CLASS_TEXT);
-        textInput.setImeOptions(
-                EditorInfo.IME_ACTION_SEND | EditorInfo.IME_FLAG_NO_EXTRACT_UI
-        );
-        textInput.setFilters(new android.text.InputFilter[]{
-                new android.text.InputFilter.LengthFilter(500)
-        });
-        textInput.setPadding(dp(9), dp(5), dp(9), dp(5));
-        textInput.setBackground(rounded(FIELD, dp(12), Color.rgb(43, 62, 73)));
-        typing.addView(textInput, new LinearLayout.LayoutParams(
-                0, dp(36), 1f
-        ));
-        Button keyboardButton = makeButton("Keyboard", CARD, TEXT);
-        compactFullscreenButton(keyboardButton);
-        typing.addView(keyboardButton, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)
-        ));
-        Button send = makeButton("Send", ACCENT, Color.rgb(7, 29, 32));
-        compactFullscreenButton(send);
-        LinearLayout.LayoutParams sendParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)
-        );
-        sendParams.leftMargin = dp(5);
-        typing.addView(send, sendParams);
-        textInput.setOnEditorActionListener((field, actionId, event) -> {
-            if (actionId == EditorInfo.IME_ACTION_SEND
-                    || (event != null && event.getKeyCode() == android.view.KeyEvent.KEYCODE_ENTER
-                    && event.getAction() == android.view.KeyEvent.ACTION_UP)) {
-                sendPcText(textInput);
-                InputMethodManager keyboard =
-                        (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
-                if (keyboard != null) {
-                    keyboard.hideSoftInputFromWindow(textInput.getWindowToken(), 0);
-                }
-                textInput.clearFocus();
-                return true;
-            }
-            return false;
         });
         FrameLayout.LayoutParams chromeParams = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP
         );
         layout.addView(chrome, chromeParams);
-        FrameLayout.LayoutParams controlsParams = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM
-        );
-        layout.addView(controls, controlsParams);
-        Button controlsToggle = makeButton("Show controls", ACCENT, Color.rgb(7, 29, 32));
-        compactFullscreenButton(controlsToggle);
-        controlsToggle.setContentDescription(
-                "Show live view controls: navigation, typing, and Done"
-        );
-        FrameLayout.LayoutParams toggleParams = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(36),
-                Gravity.BOTTOM | Gravity.END
-        );
-        toggleParams.setMargins(0, 0, dp(8), dp(8));
-        layout.addView(controlsToggle, toggleParams);
-        controlsToggle.setVisibility(View.GONE);
-        Handler fullscreenHandler = new Handler(Looper.getMainLooper());
-        Runnable hideFullscreenControls = () -> {
-            if (!textInput.hasFocus()) {
-                chrome.setVisibility(View.GONE);
-                controls.setVisibility(View.GONE);
-                controlsToggle.setVisibility(View.VISIBLE);
-            }
-        };
-        Runnable scheduleFullscreenControlsHide = () -> {
-            fullscreenHandler.removeCallbacks(hideFullscreenControls);
-            fullscreenHandler.postDelayed(hideFullscreenControls, 5000);
-        };
-        Runnable showFullscreenControls = () -> {
-            fullscreenHandler.removeCallbacks(hideFullscreenControls);
-            chrome.setVisibility(View.VISIBLE);
-            controls.setVisibility(View.VISIBLE);
-            controlsToggle.setVisibility(View.GONE);
-            scheduleFullscreenControlsHide.run();
-        };
-        boolean[] typingMode = {false};
-        boolean[] keyboardWasVisible = {false};
-        Runnable restoreLandscapeAfterTyping = () -> {
-            if (!typingMode[0]) {
-                return;
-            }
-            typingMode[0] = false;
-            keyboardWasVisible[0] = false;
-            chrome.setVisibility(View.VISIBLE);
-            navigation.setVisibility(View.VISIBLE);
-            controlsToggle.setVisibility(View.GONE);
-            setRequestedOrientation(
-                    android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-            );
-            scheduleFullscreenControlsHide.run();
-        };
-        android.view.ViewTreeObserver.OnGlobalLayoutListener keyboardVisibilityListener =
-                () -> {
-                    if (!typingMode[0]) {
-                        return;
-                    }
-                    android.graphics.Rect visibleFrame = new android.graphics.Rect();
-                    layout.getWindowVisibleDisplayFrame(visibleFrame);
-                    boolean keyboardVisible =
-                            layout.getRootView().getHeight() - visibleFrame.bottom > dp(120);
-                    if (keyboardVisible) {
-                        keyboardWasVisible[0] = true;
-                    } else if (keyboardWasVisible[0]) {
-                        restoreLandscapeAfterTyping.run();
-                    }
-                };
-        send.setOnClickListener(view -> {
-            sendPcText(textInput);
-            textInput.clearFocus();
-            InputMethodManager keyboard =
-                    (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
-            if (keyboard != null) {
-                keyboard.hideSoftInputFromWindow(textInput.getWindowToken(), 0);
-            }
+        close.setOnClickListener(view -> {
+            fullscreenHandler.removeCallbacks(hideChrome);
+            dialog.dismiss();
         });
-        keyboardButton.setOnClickListener(view -> {
-            fullscreenHandler.removeCallbacks(hideFullscreenControls);
-            typingMode[0] = true;
-            keyboardWasVisible[0] = false;
-            chrome.setVisibility(View.GONE);
-            navigation.setVisibility(View.GONE);
-            controlsToggle.setVisibility(View.GONE);
-            setRequestedOrientation(
-                    android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-            );
-            textInput.requestFocus();
-            layout.postDelayed(() -> {
-                InputMethodManager keyboard =
-                        (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
-                if (keyboard != null) {
-                    keyboard.showSoftInput(textInput, InputMethodManager.SHOW_IMPLICIT);
-                }
-            }, 300);
-        });
-        controlsToggle.setOnClickListener(view -> {
-            showFullscreenControls.run();
-        });
-        hideControls.setOnClickListener(view -> {
-            fullscreenHandler.removeCallbacks(hideFullscreenControls);
-            chrome.setVisibility(View.GONE);
-            controls.setVisibility(View.GONE);
-            controlsToggle.setVisibility(View.VISIBLE);
-        });
-        close.setOnClickListener(view -> dialog.dismiss());
         dialog.setContentView(layout);
         dialog.setOnDismissListener(view -> {
-            fullscreenHandler.removeCallbacks(hideFullscreenControls);
-            layout.getViewTreeObserver().removeOnGlobalLayoutListener(
-                    keyboardVisibilityListener
-            );
-            layout.setOnApplyWindowInsetsListener(null);
-            typingMode[0] = false;
+            fullscreenHandler.removeCallbacks(hideChrome);
+            chrome.animate().cancel();
             pcFullscreenImage = null;
             pcFullscreenStatus = null;
+            pcFullscreenIsCamera = false;
             setRequestedOrientation(orientationBeforeFullscreen);
         });
         dialog.show();
-        layout.getViewTreeObserver().addOnGlobalLayoutListener(keyboardVisibilityListener);
         image.post(() -> applyPcFullscreenZoom(image));
+        scheduleChromeHide.run();
         Window window = dialog.getWindow();
         if (window != null) {
             window.setBackgroundDrawableResource(android.R.color.transparent);
@@ -1481,29 +1541,8 @@ public final class MainActivity extends Activity {
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT
             );
-            window.setSoftInputMode(
-                    WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
-                            | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN
-            );
             window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
             View decor = window.getDecorView();
-            layout.setOnApplyWindowInsetsListener((view, insets) -> {
-                boolean keyboardVisible;
-                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-                    keyboardVisible = insets.isVisible(
-                            android.view.WindowInsets.Type.ime()
-                    );
-                } else {
-                    keyboardVisible = insets.getSystemWindowInsetBottom() > dp(120);
-                }
-                if (keyboardVisible) {
-                    keyboardWasVisible[0] = true;
-                } else if (keyboardWasVisible[0]) {
-                    restoreLandscapeAfterTyping.run();
-                }
-                return insets;
-            });
-            layout.requestApplyInsets();
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
                 android.view.WindowInsetsController controller = window.getInsetsController();
                 if (controller != null) {
@@ -1524,7 +1563,6 @@ public final class MainActivity extends Activity {
                 );
             }
         }
-        scheduleFullscreenControlsHide.run();
     }
 
     private void applyPcFullscreenZoom(ImageView image) {
@@ -1542,8 +1580,12 @@ public final class MainActivity extends Activity {
                 image.getWidth() / sourceWidth,
                 image.getHeight() / sourceHeight
         ) * pcFullscreenZoom;
-        float left = (image.getWidth() - sourceWidth * scale) / 2f;
-        float top = (image.getHeight() - sourceHeight * scale) / 2f;
+        float maxPanX = Math.max(0f, (sourceWidth * scale - image.getWidth()) / 2f);
+        float maxPanY = Math.max(0f, (sourceHeight * scale - image.getHeight()) / 2f);
+        pcFullscreenPanX = Math.max(-maxPanX, Math.min(maxPanX, pcFullscreenPanX));
+        pcFullscreenPanY = Math.max(-maxPanY, Math.min(maxPanY, pcFullscreenPanY));
+        float left = (image.getWidth() - sourceWidth * scale) / 2f + pcFullscreenPanX;
+        float top = (image.getHeight() - sourceHeight * scale) / 2f + pcFullscreenPanY;
         android.graphics.Matrix matrix = new android.graphics.Matrix();
         matrix.setValues(new float[]{
                 scale, 0f, left,
@@ -1551,6 +1593,18 @@ public final class MainActivity extends Activity {
                 0f, 0f, 1f
         });
         image.setImageMatrix(matrix);
+    }
+
+    private void updateFullscreenZoomLabel(Button button) {
+        if (pcFullscreenZoom >= 3f) {
+            button.setText("Fit");
+        } else if (pcFullscreenZoom >= 2f) {
+            button.setText("Zoom 3×");
+        } else if (pcFullscreenZoom > 1f) {
+            button.setText("Zoom 2×");
+        } else {
+            button.setText("Zoom 1.5×");
+        }
     }
 
     private void addPcPowerButton(
@@ -1895,18 +1949,8 @@ public final class MainActivity extends Activity {
                         pcAppsStatus.setTextColor(WARNING);
                         return;
                     }
-                    pcAppsList.removeAllViews();
-                    for (int i = 0; i < result.length(); i++) {
-                        org.json.JSONObject app = result.optJSONObject(i);
-                        if (app != null) {
-                            addPcAppRow(app.optString("name", "App"),
-                                    app.optString("id", ""));
-                        }
-                    }
-                    pcAppsStatus.setText(result.length() == 0
-                            ? "No desktop apps found."
-                            : result.length() + " apps");
-                    pcAppsStatus.setTextColor(ACCENT);
+                    pcAppsData = result;
+                    renderPcApps();
                 });
             });
         } catch (java.util.concurrent.RejectedExecutionException error) {
@@ -1915,6 +1959,78 @@ public final class MainActivity extends Activity {
             pcAppsStatus.setText("App controls are unavailable.");
             pcAppsStatus.setTextColor(WARNING);
         }
+    }
+
+    private void renderPcApps() {
+        if (pcAppsList == null || pcAppsData == null) {
+            return;
+        }
+        pcAppsList.removeAllViews();
+        if (pcAppsHiddenToggle != null) {
+            pcAppsHiddenToggle.setText(showHiddenPcApps
+                    ? "Hide hidden apps" : "Show hidden apps");
+        }
+        java.util.Set<String> hiddenApps = new java.util.HashSet<>(
+                getPreferences(MODE_PRIVATE).getStringSet(
+                        "hidden_pc_app_ids", java.util.Collections.emptySet()
+                )
+        );
+        String filter = pcAppsSearchInput == null ? ""
+                : pcAppsSearchInput.getText().toString().trim()
+                        .toLowerCase(java.util.Locale.ROOT);
+        int visibleCount = 0;
+        for (int i = 0; i < pcAppsData.length(); i++) {
+            org.json.JSONObject app = pcAppsData.optJSONObject(i);
+            if (app == null) {
+                continue;
+            }
+            String name = app.optString("name", "App");
+            String appId = app.optString("id", "");
+            boolean hidden = hiddenApps.contains(appId);
+            if (hidden != showHiddenPcApps) {
+                continue;
+            }
+            if (!filter.isEmpty()
+                    && !name.toLowerCase(java.util.Locale.ROOT).contains(filter)
+                    && !appId.toLowerCase(java.util.Locale.ROOT).contains(filter)) {
+                continue;
+            }
+            addPcAppRow(name, appId, hidden);
+            visibleCount++;
+        }
+        int total = pcAppsData.length();
+        int hiddenCount = hiddenApps.size();
+        if (total == 0) {
+            pcAppsStatus.setText("No desktop apps found.");
+        } else if (visibleCount == 0) {
+            pcAppsStatus.setText(filter.isEmpty()
+                    ? showHiddenPcApps ? "No hidden Linux apps." : "All Linux apps are hidden."
+                    : "No apps match this search.");
+        } else {
+            pcAppsStatus.setText(visibleCount + " shown · " + total + " total"
+                    + (hiddenCount == 0 ? "" : " · " + hiddenCount + " hidden"));
+        }
+        pcAppsStatus.setTextColor(ACCENT);
+    }
+
+    private void setPcAppHidden(String appId, boolean hidden) {
+        java.util.Set<String> hiddenApps = new java.util.HashSet<>(
+                getPreferences(MODE_PRIVATE).getStringSet(
+                        "hidden_pc_app_ids", java.util.Collections.emptySet()
+                )
+        );
+        if (hidden) {
+            hiddenApps.add(appId);
+        } else {
+            hiddenApps.remove(appId);
+        }
+        if (!getPreferences(MODE_PRIVATE).edit()
+                .putStringSet("hidden_pc_app_ids", hiddenApps).commit()) {
+            pcAppsStatus.setText("Could not save this app's visibility setting.");
+            pcAppsStatus.setTextColor(WARNING);
+            return;
+        }
+        renderPcApps();
     }
 
     private void addPcDiagnosticButton(
@@ -1972,6 +2088,741 @@ public final class MainActivity extends Activity {
             pcDiagnosticsStatus.setText("PC diagnostics are unavailable.");
             pcDiagnosticsStatus.setTextColor(WARNING);
         }
+    }
+
+    private void navigatePcFilesUp() {
+        if (pcFilesCurrentPath.isEmpty()) {
+            return;
+        }
+        int separator = pcFilesCurrentPath.lastIndexOf('/');
+        pcFilesCurrentPath = separator < 0
+                ? "" : pcFilesCurrentPath.substring(0, separator);
+        pcFilesLoadedCount = 0;
+        loadPcFiles(false);
+    }
+
+    private void loadPcFiles(boolean append) {
+        String pin = currentPcSessionPin();
+        if (pin.isEmpty()) {
+            pcFilesStatus.setText("Connect the secure PC session first.");
+            pcFilesStatus.setTextColor(WARNING);
+            return;
+        }
+        if (pcFilesLoading) {
+            return;
+        }
+        pcFilesLoading = true;
+        pcFilesRefreshButton.setEnabled(false);
+        pcFilesUpButton.setEnabled(false);
+        if (!append) {
+            pcFilesList.removeAllViews();
+            pcFilesLoadedCount = 0;
+        }
+        pcFilesStatus.setText(append ? "Loading more PC files…" : "Loading PC files…");
+        pcFilesStatus.setTextColor(MUTED);
+        String host = hostInput.getText().toString().trim();
+        String fingerprint = pcFingerprintInput.getText().toString().trim();
+        String path = pcFilesCurrentPath;
+        int offset = append ? pcFilesLoadedCount : 0;
+        try {
+            pcRemoteExecutor.execute(() -> {
+                org.json.JSONObject response = null;
+                Exception failure = null;
+                try {
+                    response = PcRemoteClient.getPcFiles(
+                            host, fingerprint, pin, path, offset
+                    );
+                } catch (Exception error) {
+                    failure = error;
+                }
+                org.json.JSONObject result = response;
+                Exception error = failure;
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed() || pcFilesStatus == null) {
+                        return;
+                    }
+                    pcFilesLoading = false;
+                    pcFilesRefreshButton.setEnabled(true);
+                    pcFilesUpButton.setEnabled(!pcFilesCurrentPath.isEmpty());
+                    if (error != null) {
+                        pcFilesStatus.setText(PcRemoteClient.userMessage(error));
+                        pcFilesStatus.setTextColor(WARNING);
+                        return;
+                    }
+                    try {
+                        org.json.JSONArray entries = result.getJSONArray("entries");
+                        if (!append) {
+                            pcFilesList.removeAllViews();
+                            pcFilesLoadedCount = 0;
+                        } else if (pcFilesList.getChildCount() > 0) {
+                            pcFilesList.removeViewAt(pcFilesList.getChildCount() - 1);
+                        }
+                        for (int index = 0; index < entries.length(); index++) {
+                            addPcFileEntry(entries.getJSONObject(index));
+                        }
+                        pcFilesLoadedCount = result.getInt("offset") + entries.length();
+                        pcFilesHasMore = result.optBoolean("has_more");
+                        int total = result.optInt("total", pcFilesLoadedCount);
+                        String location = path.isEmpty() ? "PC home" : "PC home / " + path;
+                        pcFilesPath.setText(location);
+                        pcFilesStatus.setText(String.format(
+                                Locale.getDefault(), "%d of %d items", pcFilesLoadedCount, total
+                        ));
+                        pcFilesStatus.setTextColor(ACCENT);
+                        if (pcFilesHasMore) {
+                            Button loadMore = makeButton("Load more", CARD, TEXT);
+                            pcFilesList.addView(loadMore, matchWrap());
+                            loadMore.setOnClickListener(view -> loadPcFiles(true));
+                        }
+                    } catch (org.json.JSONException parseError) {
+                        pcFilesStatus.setText("The PC returned an invalid file list.");
+                        pcFilesStatus.setTextColor(WARNING);
+                    }
+                });
+            });
+        } catch (java.util.concurrent.RejectedExecutionException error) {
+            pcFilesLoading = false;
+            pcFilesRefreshButton.setEnabled(true);
+            pcFilesStatus.setText("PC file access is unavailable.");
+            pcFilesStatus.setTextColor(WARNING);
+        }
+    }
+
+    private void addPcFileEntry(org.json.JSONObject entry)
+            throws org.json.JSONException {
+        String name = entry.getString("name");
+        String path = entry.getString("path");
+        boolean directory = entry.getBoolean("directory");
+        long size = entry.optLong("size");
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, dp(3), 0, dp(3));
+        TextView label = text(name, 13, TEXT, false);
+        label.setSingleLine(true);
+        label.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+        String details = directory ? "Folder" : formatPcFileSize(size);
+        TextView metadata = text(details, 11, MUTED, false);
+        LinearLayout labels = new LinearLayout(this);
+        labels.setOrientation(LinearLayout.VERTICAL);
+        labels.addView(label, matchWrap());
+        labels.addView(metadata, matchWrap());
+        row.addView(labels, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+        ));
+        Button action = makeButton(
+                directory ? "Open" : "Download", CARD, directory ? ACCENT : TEXT
+        );
+        action.setTextSize(12);
+        row.addView(action, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(42)
+        ));
+        pcFilesList.addView(row, matchWrap());
+        action.setOnClickListener(view -> {
+            if (directory) {
+                pcFilesCurrentPath = path;
+                pcFilesLoadedCount = 0;
+                pcFilesList.removeAllViews();
+                loadPcFiles(false);
+            } else {
+                downloadPcFile(path, name);
+            }
+        });
+    }
+
+    private String formatPcFileSize(long bytes) {
+        if (bytes < 1024) {
+            return bytes + " B";
+        }
+        if (bytes < 1024L * 1024) {
+            return String.format(Locale.getDefault(), "%.1f KB", bytes / 1024.0);
+        }
+        if (bytes < 1024L * 1024 * 1024) {
+            return String.format(
+                    Locale.getDefault(), "%.1f MB", bytes / (1024.0 * 1024)
+            );
+        }
+        return String.format(
+                Locale.getDefault(), "%.1f GB", bytes / (1024.0 * 1024 * 1024)
+        );
+    }
+
+    private void choosePhoneFilesForUpload() {
+        if (pcFilesUploading) {
+            return;
+        }
+        if (currentPcSessionPin().isEmpty()) {
+            pcFilesStatus.setText("Connect the secure PC session before sending files.");
+            pcFilesStatus.setTextColor(WARNING);
+            return;
+        }
+        Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        picker.addCategory(Intent.CATEGORY_OPENABLE);
+        picker.setType("*/*");
+        picker.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        try {
+            startActivityForResult(picker, REQUEST_PHONE_FILE_UPLOAD);
+        } catch (android.content.ActivityNotFoundException error) {
+            pcFilesStatus.setText("No Android file picker is available.");
+            pcFilesStatus.setTextColor(WARNING);
+        }
+    }
+
+    private void downloadPcFile(String path, String name) {
+        String pin = currentPcSessionPin();
+        if (pin.isEmpty()) {
+            pcFilesStatus.setText("Reconnect to the secure PC session to download files.");
+            pcFilesStatus.setTextColor(WARNING);
+            return;
+        }
+        pcFilesStatus.setText("Downloading " + name + "…");
+        pcFilesStatus.setTextColor(MUTED);
+        String host = hostInput.getText().toString().trim();
+        String fingerprint = pcFingerprintInput.getText().toString().trim();
+        try {
+            pcRemoteExecutor.execute(() -> {
+                long downloaded = 0;
+                Uri destination = null;
+                Exception failure = null;
+                try {
+                    android.content.ContentValues values = new android.content.ContentValues();
+                    values.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, name);
+                    values.put(
+                            android.provider.MediaStore.MediaColumns.MIME_TYPE,
+                            "application/octet-stream"
+                    );
+                    values.put(
+                            android.provider.MediaStore.MediaColumns.RELATIVE_PATH,
+                            "Download/CAM_REC"
+                    );
+                    values.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1);
+                    destination = getContentResolver().insert(
+                            android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values
+                    );
+                    if (destination == null) {
+                        throw new java.io.IOException(
+                                "Android could not create the file in Downloads/CAM_REC."
+                        );
+                    }
+                    downloaded = PcRemoteClient.downloadPcFile(
+                            host, fingerprint, pin, path, getContentResolver(), destination
+                    );
+                    android.content.ContentValues ready = new android.content.ContentValues();
+                    ready.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0);
+                    if (getContentResolver().update(destination, ready, null, null) != 1) {
+                        throw new java.io.IOException(
+                                "Android did not publish the downloaded file to Downloads."
+                        );
+                    }
+                    try (android.database.Cursor cursor = getContentResolver().query(
+                            destination,
+                            new String[]{android.provider.OpenableColumns.SIZE},
+                            null, null, null
+                    )) {
+                        if (cursor == null || !cursor.moveToFirst()) {
+                            throw new java.io.IOException(
+                                    "Android could not verify the downloaded file."
+                            );
+                        }
+                        int sizeColumn = cursor.getColumnIndex(
+                                android.provider.OpenableColumns.SIZE
+                        );
+                        if (sizeColumn < 0 || cursor.isNull(sizeColumn)
+                                || cursor.getLong(sizeColumn) != downloaded) {
+                            throw new java.io.IOException(
+                                    "The saved file size did not match the PC download."
+                            );
+                        }
+                    }
+                } catch (Exception error) {
+                    failure = error;
+                    if (destination != null) {
+                        getContentResolver().delete(destination, null, null);
+                    }
+                }
+                long result = downloaded;
+                Exception error = failure;
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed() || pcFilesStatus == null) {
+                        return;
+                    }
+                    pcFilesStatus.setText(error == null
+                            ? "Downloaded to Downloads/CAM_REC/" + name
+                                    + " (" + formatPcFileSize(result) + ")."
+                            : "Download failed: " + PcRemoteClient.userMessage(error));
+                    pcFilesStatus.setTextColor(error == null ? ACCENT : WARNING);
+                });
+            });
+        } catch (java.util.concurrent.RejectedExecutionException error) {
+            pcFilesStatus.setText("PC file download is unavailable.");
+            pcFilesStatus.setTextColor(WARNING);
+        }
+    }
+
+    private void showPcUploadDestinationPicker(java.util.List<Uri> files) {
+        if (files.isEmpty()) {
+            return;
+        }
+        if (currentPcSessionPin().isEmpty()) {
+            pcFilesStatus.setText("Connect the secure PC session before choosing a destination.");
+            pcFilesStatus.setTextColor(WARNING);
+            return;
+        }
+        pcUploadDestinationPath = "";
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(20), dp(8), dp(20), dp(4));
+        pcUploadDestinationLabel = text("PC home folder", 13, ACCENT, true);
+        content.addView(pcUploadDestinationLabel, matchWrap());
+        pcUploadDestinationStatus = text("Loading PC folders…", 12, MUTED, false);
+        pcUploadDestinationStatus.setPadding(0, dp(5), 0, dp(7));
+        content.addView(pcUploadDestinationStatus, matchWrap());
+        pcUploadDestinationUpButton = makeButton("Up", CARD, TEXT);
+        content.addView(pcUploadDestinationUpButton, matchWrap());
+        pcUploadDestinationFolders = new LinearLayout(this);
+        pcUploadDestinationFolders.setOrientation(LinearLayout.VERTICAL);
+        ScrollView folderScroll = new ScrollView(this);
+        folderScroll.setFillViewport(false);
+        folderScroll.addView(pcUploadDestinationFolders, matchWrap());
+        LinearLayout.LayoutParams scrollParams = matchWrap();
+        scrollParams.height = dp(300);
+        scrollParams.topMargin = dp(6);
+        content.addView(folderScroll, scrollParams);
+        pcUploadDestinationDialog = new android.app.AlertDialog.Builder(this)
+                .setTitle("Choose PC destination")
+                .setView(content)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Use this folder", null)
+                .create();
+        pcUploadDestinationDialog.setOnDismissListener(dialog -> {
+            pcUploadDestinationDialog = null;
+            pcUploadDestinationLabel = null;
+            pcUploadDestinationStatus = null;
+            pcUploadDestinationFolders = null;
+            pcUploadDestinationUpButton = null;
+            pcUploadDestinationLoading = false;
+        });
+        pcUploadDestinationDialog.setOnShowListener(dialog -> {
+            Button choose = pcUploadDestinationDialog.getButton(
+                    android.app.AlertDialog.BUTTON_POSITIVE
+            );
+            choose.setEnabled(false);
+            choose.setOnClickListener(view -> {
+                String destination = pcUploadDestinationPath;
+                pcUploadDestinationDialog.dismiss();
+                uploadPhoneFiles(files, destination);
+            });
+            pcUploadDestinationUpButton.setOnClickListener(view -> {
+                if (pcUploadDestinationPath.isEmpty()) {
+                    return;
+                }
+                int separator = pcUploadDestinationPath.lastIndexOf('/');
+                pcUploadDestinationPath = separator < 0
+                        ? "" : pcUploadDestinationPath.substring(0, separator);
+                loadPcUploadDestinationFolders(0, false);
+            });
+            loadPcUploadDestinationFolders(0, false);
+        });
+        pcUploadDestinationDialog.show();
+    }
+
+    private void loadPcUploadDestinationFolders(int offset, boolean append) {
+        android.app.AlertDialog dialog = pcUploadDestinationDialog;
+        if (dialog == null || pcUploadDestinationLoading) {
+            return;
+        }
+        String pin = currentPcSessionPin();
+        if (pin.isEmpty()) {
+            pcUploadDestinationStatus.setText("Reconnect to the secure PC session.");
+            pcUploadDestinationStatus.setTextColor(WARNING);
+            return;
+        }
+        pcUploadDestinationLoading = true;
+        String path = pcUploadDestinationPath;
+        String host = hostInput.getText().toString().trim();
+        String fingerprint = pcFingerprintInput.getText().toString().trim();
+        pcUploadDestinationStatus.setText("Loading folders…");
+        pcUploadDestinationStatus.setTextColor(MUTED);
+        pcUploadDestinationUpButton.setEnabled(!path.isEmpty());
+        dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setEnabled(false);
+        if (!append) {
+            pcUploadDestinationFolders.removeAllViews();
+        }
+        try {
+            pcRemoteExecutor.execute(() -> {
+                org.json.JSONObject response = null;
+                Exception failure = null;
+                try {
+                    response = PcRemoteClient.getPcFiles(
+                            host, fingerprint, pin, path, offset
+                    );
+                } catch (Exception error) {
+                    failure = error;
+                }
+                org.json.JSONObject result = response;
+                Exception error = failure;
+                runOnUiThread(() -> {
+                    pcUploadDestinationLoading = false;
+                    if (pcUploadDestinationDialog != dialog || !dialog.isShowing()) {
+                        return;
+                    }
+                    if (error != null) {
+                        pcUploadDestinationStatus.setText(
+                                PcRemoteClient.userMessage(error)
+                        );
+                        pcUploadDestinationStatus.setTextColor(WARNING);
+                        return;
+                    }
+                    try {
+                        org.json.JSONArray entries = result.getJSONArray("entries");
+                        for (int index = 0; index < entries.length(); index++) {
+                            org.json.JSONObject entry = entries.getJSONObject(index);
+                            if (!entry.optBoolean("directory")) {
+                                continue;
+                            }
+                            String name = entry.getString("name");
+                            String folderPath = entry.getString("path");
+                            Button folder = makeButton("📁  " + name, CARD, TEXT);
+                            folder.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+                            pcUploadDestinationFolders.addView(folder, matchWrap());
+                            folder.setOnClickListener(view -> {
+                                pcUploadDestinationPath = folderPath;
+                                loadPcUploadDestinationFolders(0, false);
+                            });
+                        }
+                        int nextOffset = result.getInt("offset") + entries.length();
+                        boolean hasMore = result.optBoolean("has_more");
+                        if (hasMore) {
+                            Button loadMore = makeButton("Load more folders", CARD, TEXT);
+                            pcUploadDestinationFolders.addView(loadMore, matchWrap());
+                            loadMore.setOnClickListener(view -> {
+                                pcUploadDestinationFolders.removeView(loadMore);
+                                loadPcUploadDestinationFolders(nextOffset, true);
+                            });
+                        }
+                        pcUploadDestinationLabel.setText(path.isEmpty()
+                                ? "Destination: PC home"
+                                : "Destination: PC home / " + path);
+                        pcUploadDestinationStatus.setText(
+                                "Choose a folder below, or use the selected folder."
+                        );
+                        pcUploadDestinationStatus.setTextColor(ACCENT);
+                        dialog.getButton(
+                                android.app.AlertDialog.BUTTON_POSITIVE
+                        ).setEnabled(true);
+                    } catch (org.json.JSONException parseError) {
+                        pcUploadDestinationStatus.setText(
+                                "The PC returned an invalid folder list."
+                        );
+                        pcUploadDestinationStatus.setTextColor(WARNING);
+                    }
+                });
+            });
+        } catch (java.util.concurrent.RejectedExecutionException error) {
+            pcUploadDestinationLoading = false;
+            pcUploadDestinationStatus.setText("PC folder access is unavailable.");
+            pcUploadDestinationStatus.setTextColor(WARNING);
+        }
+    }
+
+    private void uploadPhoneFiles(java.util.List<Uri> files, String directory) {
+        if (files.isEmpty()) {
+            return;
+        }
+        String pin = currentPcSessionPin();
+        if (pin.isEmpty()) {
+            pcFilesStatus.setText("Reconnect to the secure PC session before sending files.");
+            pcFilesStatus.setTextColor(WARNING);
+            return;
+        }
+        String host = hostInput.getText().toString().trim();
+        String fingerprint = pcFingerprintInput.getText().toString().trim();
+        pcFilesUploading = true;
+        pcFilesUploadButton.setEnabled(false);
+        pcFilesStatus.setText("Sending " + files.size() + " file(s) to the PC…");
+        pcFilesStatus.setTextColor(MUTED);
+        try {
+            pcRemoteExecutor.execute(() -> {
+                int uploaded = 0;
+                String failureMessage = null;
+                for (Uri file : files) {
+                    try {
+                        PcRemoteClient.uploadPhoneFile(
+                                host, fingerprint, pin, directory, getContentResolver(), file
+                        );
+                        uploaded++;
+                    } catch (Exception error) {
+                        failureMessage = PcRemoteClient.userMessage(error);
+                        break;
+                    }
+                }
+                int completed = uploaded;
+                String failure = failureMessage;
+                runOnUiThread(() -> {
+                    pcFilesUploading = false;
+                    pcFilesUploadButton.setEnabled(true);
+                    if (isFinishing() || isDestroyed() || pcFilesStatus == null) {
+                        return;
+                    }
+                    String destination = directory.isEmpty()
+                            ? "PC home" : "PC home/" + directory;
+                    if (failure == null) {
+                        pcFilesStatus.setText(
+                                "Sent " + completed + " file(s) to " + destination
+                                        + ". Refresh to see them."
+                        );
+                        pcFilesStatus.setTextColor(ACCENT);
+                    } else {
+                        pcFilesStatus.setText(
+                                "Sent " + completed + " of " + files.size()
+                                        + " file(s). " + failure
+                        );
+                        pcFilesStatus.setTextColor(WARNING);
+                    }
+                });
+            });
+        } catch (java.util.concurrent.RejectedExecutionException error) {
+            pcFilesUploading = false;
+            pcFilesUploadButton.setEnabled(true);
+            pcFilesStatus.setText("Phone-to-PC file transfer is unavailable.");
+            pcFilesStatus.setTextColor(WARNING);
+        }
+    }
+
+    private void findPcLocation() {
+        String pin = currentPcSessionPin();
+        if (pin.isEmpty()) {
+            pcLocationStatus.setText("Connect the secure PC session first.");
+            pcLocationStatus.setTextColor(WARNING);
+            return;
+        }
+        pcLocationButton.setEnabled(false);
+        pcLocationStatus.setText("Requesting a one-time location fix from the PC…");
+        pcLocationStatus.setTextColor(MUTED);
+        String host = hostInput.getText().toString().trim();
+        String fingerprint = pcFingerprintInput.getText().toString().trim();
+        try {
+            pcRemoteExecutor.execute(() -> {
+                double latitude = 0;
+                double longitude = 0;
+                double accuracy = 0;
+                Exception failure = null;
+                try {
+                    org.json.JSONObject location = PcRemoteClient.getPcLocation(
+                            host, fingerprint, pin
+                    );
+                    latitude = location.getDouble("latitude");
+                    longitude = location.getDouble("longitude");
+                    accuracy = location.getDouble("accuracy_meters");
+                    if (!Double.isFinite(latitude) || !Double.isFinite(longitude)
+                            || !Double.isFinite(accuracy)
+                            || latitude < -90 || latitude > 90
+                            || longitude < -180 || longitude > 180 || accuracy < 0) {
+                        throw new IllegalStateException(
+                                "The PC returned invalid location coordinates."
+                        );
+                    }
+                } catch (Exception error) {
+                    failure = error;
+                }
+                double foundLatitude = latitude;
+                double foundLongitude = longitude;
+                double foundAccuracy = accuracy;
+                Exception error = failure;
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed() || pcLocationStatus == null) {
+                        return;
+                    }
+                    if (error != null) {
+                        pcLocationButton.setEnabled(true);
+                        pcLocationStatus.setText(PcRemoteClient.userMessage(error));
+                        pcLocationStatus.setTextColor(WARNING);
+                        return;
+                    }
+                    String coordinates = String.format(
+                                Locale.US,
+                                "Latitude: %.5f\nLongitude: %.5f\nEstimated accuracy: ±%.0f m",
+                                foundLatitude, foundLongitude, foundAccuracy
+                    );
+                    displayPcLocationMap(foundLatitude, foundLongitude);
+                    resolvePcPlace(foundLatitude, foundLongitude, coordinates);
+                });
+            });
+        } catch (java.util.concurrent.RejectedExecutionException error) {
+            pcLocationButton.setEnabled(true);
+            pcLocationStatus.setText("PC location is unavailable.");
+            pcLocationStatus.setTextColor(WARNING);
+        }
+    }
+
+    private void displayPcLocationMap(double latitude, double longitude) {
+        pcLocationLatitude = latitude;
+        pcLocationLongitude = longitude;
+        pcLocationMap.setVisibility(View.VISIBLE);
+        pcLocationMapFallbackButton.setVisibility(View.VISIBLE);
+        for (Button button : pcLocationMapTypeButtons) {
+            String mapType = (String) button.getTag();
+            boolean selected = pcLocationMapType.equals(mapType);
+            button.setBackground(rounded(
+                    selected ? ACCENT : CARD, dp(12),
+                    selected ? ACCENT : Color.rgb(45, 65, 77)
+            ));
+            button.setTextColor(selected ? Color.rgb(7, 29, 32) : TEXT);
+        }
+        pcLocationMap.loadUrl(
+                "https://maps.google.com/maps?q=" + latitude + "," + longitude
+                        + "&t=" + pcLocationMapType + "&z=16&output=embed"
+        );
+    }
+
+    private void addPcLocationMapTypeButton(
+            LinearLayout row, String label, String mapType
+    ) {
+        Button button = makeButton(label, CARD, TEXT);
+        button.setTextSize(11);
+        button.setMinHeight(dp(42));
+        button.setTag(mapType);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+        );
+        if (row.getChildCount() > 0) {
+            params.leftMargin = dp(4);
+        }
+        row.addView(button, params);
+        pcLocationMapTypeButtons.add(button);
+        button.setOnClickListener(view -> {
+            pcLocationMapType = mapType;
+            if (pcLocationLatitude != 0 || pcLocationLongitude != 0) {
+                displayPcLocationMap(pcLocationLatitude, pcLocationLongitude);
+            }
+        });
+    }
+
+    private void openPcLocationInMaps() {
+        String coordinates = pcLocationLatitude + "," + pcLocationLongitude;
+        Uri geoUri = Uri.parse("geo:" + coordinates + "?q=" + coordinates);
+        try {
+            startActivity(Intent.createChooser(
+                    new Intent(Intent.ACTION_VIEW, geoUri), "Open PC location"
+            ));
+        } catch (android.content.ActivityNotFoundException error) {
+            Uri webUri = Uri.parse(
+                    "https://www.google.com/maps/search/?api=1&query="
+                            + pcLocationLatitude + "%2C" + pcLocationLongitude
+            );
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW, webUri));
+            } catch (android.content.ActivityNotFoundException browserError) {
+                pcLocationStatus.setText("No map app or browser is available.");
+                pcLocationStatus.setTextColor(WARNING);
+            }
+        }
+    }
+
+    private void resolvePcPlace(double latitude, double longitude, String coordinates) {
+        if (!Geocoder.isPresent()) {
+            showPcPlaceResult(coordinates, "Place name is unavailable on this device.", false);
+            return;
+        }
+        Geocoder geocoder = new Geocoder(this, Locale.getDefault());
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            geocoder.getFromLocation(latitude, longitude, 5, new Geocoder.GeocodeListener() {
+                @Override
+                public void onGeocode(java.util.List<Address> addresses) {
+                    String place = formatPcAddress(addresses);
+                    runOnUiThread(() -> showPcPlaceResult(
+                            coordinates,
+                            place == null
+                                    ? "No place name found; showing coordinates." : place,
+                            place != null
+                    ));
+                }
+
+                @Override
+                public void onError(String errorMessage) {
+                    runOnUiThread(() -> showPcPlaceResult(
+                            coordinates, "Place lookup unavailable; showing coordinates.", false
+                    ));
+                }
+            });
+            return;
+        }
+        try {
+            pcRemoteExecutor.execute(() -> {
+                String place;
+                boolean found;
+                try {
+                    @SuppressWarnings("deprecation")
+                    java.util.List<Address> addresses =
+                            geocoder.getFromLocation(latitude, longitude, 5);
+                    place = formatPcAddress(addresses);
+                    found = place != null;
+                } catch (java.io.IOException | RuntimeException error) {
+                    place = null;
+                    found = false;
+                }
+                String result = place;
+                boolean hasPlace = found;
+                runOnUiThread(() -> showPcPlaceResult(
+                        coordinates,
+                        hasPlace ? result : "Place lookup unavailable; showing coordinates.",
+                        hasPlace
+                ));
+            });
+        } catch (java.util.concurrent.RejectedExecutionException error) {
+            showPcPlaceResult(coordinates, "Place lookup unavailable; showing coordinates.", false);
+        }
+    }
+
+    private static String formatPcAddress(java.util.List<Address> addresses) {
+        if (addresses == null || addresses.isEmpty()) {
+            return null;
+        }
+        Address bestAddress = addresses.get(0);
+        for (Address candidate : addresses) {
+            if (candidate.getSubAdminArea() != null
+                    || candidate.getSubLocality() != null) {
+                bestAddress = candidate;
+                break;
+            }
+        }
+        ArrayList<String> components = new ArrayList<>();
+        addPcAddressComponent(components, "Neighborhood", bestAddress.getSubLocality());
+        addPcAddressComponent(
+                components, "District / county", bestAddress.getSubAdminArea()
+        );
+        addPcAddressComponent(components, "Locality", bestAddress.getLocality());
+        addPcAddressComponent(components, "Region", bestAddress.getAdminArea());
+        addPcAddressComponent(components, "Country", bestAddress.getCountryName());
+        if (!components.isEmpty()) {
+            return android.text.TextUtils.join(" · ", components);
+        }
+        String line = bestAddress.getAddressLine(0);
+        return line == null || line.trim().isEmpty() ? null : line.trim();
+    }
+
+    private static void addPcAddressComponent(
+            ArrayList<String> components, String label, String rawValue
+    ) {
+        if (rawValue == null || rawValue.trim().isEmpty()) {
+            return;
+        }
+        String value = rawValue.trim();
+        for (String component : components) {
+            if (component.equalsIgnoreCase(label + ": " + value)
+                    || component.endsWith(": " + value)) {
+                return;
+            }
+        }
+        components.add(label + ": " + value);
+    }
+
+    private void showPcPlaceResult(String coordinates, String place, boolean found) {
+        if (isFinishing() || isDestroyed() || pcLocationStatus == null) {
+            return;
+        }
+        pcLocationButton.setEnabled(true);
+        pcLocationStatus.setText(coordinates + "\nPlace: " + place);
+        pcLocationStatus.setTextColor(found ? ACCENT : WARNING);
     }
 
     private void refreshPcWindows() {
@@ -2101,7 +2952,7 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void addPcAppRow(String name, String appId) {
+    private void addPcAppRow(String name, String appId, boolean hidden) {
         LinearLayout row = new LinearLayout(this);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(0, dp(4), 0, dp(4));
@@ -2116,8 +2967,16 @@ public final class MainActivity extends Activity {
         row.addView(launch, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, dp(42)
         ));
+        Button visibility = makeButton(hidden ? "Show" : "Hide", CARD, TEXT);
+        visibility.setTextSize(12);
+        LinearLayout.LayoutParams visibilityParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(42)
+        );
+        visibilityParams.leftMargin = dp(5);
+        row.addView(visibility, visibilityParams);
         pcAppsList.addView(row, matchWrap());
         launch.setOnClickListener(view -> launchPcApp(appId, launch));
+        visibility.setOnClickListener(view -> setPcAppHidden(appId, !hidden));
     }
 
     private void launchPcApp(String appId, Button button) {
@@ -2230,6 +3089,9 @@ public final class MainActivity extends Activity {
         if (pcScreenActive) {
             stopPcScreen();
         }
+        if (pcCameraActive) {
+            stopPcCamera();
+        }
         super.onPause();
     }
 
@@ -2237,6 +3099,7 @@ public final class MainActivity extends Activity {
     protected void onDestroy() {
         unregisterReceiver(manualDisconnectReceiver);
         stopPcScreen();
+        stopPcCamera();
         pcRemoteExecutor.shutdownNow();
         super.onDestroy();
     }
@@ -2396,8 +3259,8 @@ public final class MainActivity extends Activity {
         boolean cameraEnabled = getSharedPreferences(CAMERA_PREFERENCES, MODE_PRIVATE)
                 .getBoolean(CAMERA_REQUESTS_ENABLED, false);
         cameraAccessButton.setText(cameraEnabled
-                ? "Disable desktop camera requests"
-                : "Enable desktop camera requests");
+                ? "Disable"
+                : "Enable");
         cameraAccessButton.setEnabled(true);
         cameraAccessButton.setAlpha(1f);
         for (Button button : recorderControlButtons) {
@@ -2530,7 +3393,7 @@ public final class MainActivity extends Activity {
                             .getBoolean(CAMERA_REQUESTS_ENABLED, false)
             );
             refreshSessionState();
-            setStatus("Connecting. This PC is remembered until Disconnect.", true);
+            setStatus("Connected.", true);
         } catch (RuntimeException error) {
             setStatus("Could not save or start the connection: " + error.getMessage(), false);
         }
@@ -2538,6 +3401,7 @@ public final class MainActivity extends Activity {
 
     private void disconnectFromComputer() {
         stopPcScreen();
+        stopPcCamera();
         if (MirrorService.isSessionActive()) {
             MirrorService.requestStop(this);
         }
@@ -2565,6 +3429,7 @@ public final class MainActivity extends Activity {
         }
         getPreferences(MODE_PRIVATE).edit().remove("pc_tls_fingerprint").apply();
         stopPcScreen();
+        stopPcCamera();
         if (MirrorService.isSessionActive()) {
             MirrorService.requestStop(this);
         }
@@ -2579,9 +3444,9 @@ public final class MainActivity extends Activity {
         hostInput.setError(null);
         portInput.setError(null);
         pinInput.setError(null);
-        if (!isValidIpv4Address(host)) {
-            hostInput.setError("Enter a valid IPv4 address");
-            setStatus("The computer address must be a valid IPv4 address.", false);
+        if (!isValidPcAddress(host)) {
+            hostInput.setError("Enter the PC's IP address or network name");
+            setStatus("Enter a valid PC IP address or network name.", false);
             return null;
         }
         if (!portText.matches("[0-9]{1,5}")) {
@@ -2681,6 +3546,27 @@ public final class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQUEST_PHONE_FILE_UPLOAD) {
+            if (resultCode != RESULT_OK || data == null) {
+                pcFilesStatus.setText("Phone file selection was cancelled.");
+                pcFilesStatus.setTextColor(MUTED);
+                return;
+            }
+            java.util.ArrayList<Uri> selectedFiles = new java.util.ArrayList<>();
+            android.content.ClipData clipData = data.getClipData();
+            if (clipData != null) {
+                for (int index = 0; index < clipData.getItemCount(); index++) {
+                    Uri uri = clipData.getItemAt(index).getUri();
+                    if (uri != null && !selectedFiles.contains(uri)) {
+                        selectedFiles.add(uri);
+                    }
+                }
+            } else if (data.getData() != null) {
+                selectedFiles.add(data.getData());
+            }
+            showPcUploadDestinationPicker(selectedFiles);
+            return;
+        }
         if (requestCode == REQUEST_FILES_TREE) {
             if (resultCode != RESULT_OK || data == null || data.getData() == null) {
                 setStatus("Shared-folder access was not granted.", false);
@@ -2732,20 +3618,39 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private boolean isValidIpv4Address(String address) {
+    private boolean isValidPcAddress(String address) {
         String[] parts = address.split("\\.", -1);
-        if (parts.length != 4) {
-            return false;
-        }
-        for (String part : parts) {
-            if (!part.matches("[0-9]{1,3}")) {
+        if (parts.length == 4) {
+            boolean ipv4 = true;
+            for (String part : parts) {
+                if (!part.matches("[0-9]{1,3}")) {
+                    ipv4 = false;
+                    break;
+                }
+                try {
+                    if (Integer.parseInt(part) > 255) {
+                        ipv4 = false;
+                        break;
+                    }
+                } catch (NumberFormatException error) {
+                    ipv4 = false;
+                    break;
+                }
+            }
+            if (ipv4) {
+                return true;
+            }
+            if (address.matches("[0-9.]+")) {
                 return false;
             }
-            try {
-                if (Integer.parseInt(part) > 255) {
-                    return false;
-                }
-            } catch (NumberFormatException error) {
+        }
+        if (address.isEmpty() || address.length() > 253
+                || address.startsWith(".") || address.endsWith(".")) {
+            return false;
+        }
+        for (String label : parts) {
+            if (label.isEmpty() || label.length() > 63
+                    || !label.matches("[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?")) {
                 return false;
             }
         }

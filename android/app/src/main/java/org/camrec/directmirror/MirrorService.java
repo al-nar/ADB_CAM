@@ -57,6 +57,7 @@ public final class MirrorService extends Service {
     private static final int FRAME_RATE = 30;
     private static final int AUDIO_SAMPLE_RATE = 48000;
     private static final int AUDIO_FRAME_SAMPLES = 1024;
+    private static final int STOP_PACKET_MARKER = -3;
     private static final int AUDIO_PACKET_MARKER = -2;
     private static final int AUDIO_MICROPHONE = 1;
     private static final int AUDIO_PLAYBACK = 2;
@@ -107,6 +108,10 @@ public final class MirrorService extends Service {
             return;
         }
         setSessionState(STATE_STOPPING, "Stopping screen sharing…");
+        MirrorService session = currentSession;
+        if (session != null) {
+            session.notifyReceiverStopped();
+        }
         context.stopService(new Intent(context, MirrorService.class));
     }
 
@@ -147,6 +152,7 @@ public final class MirrorService extends Service {
         if (intent != null && ACTION_STOP.equals(intent.getAction())) {
             running = false;
             updateSessionState(STATE_STOPPING, "Stopping screen sharing…");
+            notifyReceiverStopped();
             disconnectReceiver();
             stopForeground(STOP_FOREGROUND_REMOVE);
             stopSelf(startId);
@@ -963,6 +969,21 @@ public final class MirrorService extends Service {
             output.writeInt(bytes.length);
             output.write(bytes);
             output.flush();
+        }
+    }
+
+    private void notifyReceiverStopped() {
+        DataOutputStream output = streamOutput;
+        if (output == null) {
+            return;
+        }
+        try {
+            synchronized (output) {
+                output.writeInt(STOP_PACKET_MARKER);
+                output.flush();
+            }
+        } catch (IOException error) {
+            Log.i(TAG, "Mirror receiver disconnected before stop notification.", error);
         }
     }
 

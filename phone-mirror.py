@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 import base64
+import binascii
 import http.server
 import ipaddress
 import json
@@ -17,6 +18,7 @@ import sys
 import threading
 import time
 import uuid
+import zipfile
 
 
 DEFAULT_PORT = 28743
@@ -382,10 +384,18 @@ def request_phone_file(device, responses, request_id, request):
         with PRESENCE_LOCK:
             PENDING_FILE_REQUESTS.pop(request_id, None)
         raise RuntimeError("The phone did not respond to the file request.") from error
+    return decode_phone_file_response(message, "file response")
+
+
+def decode_phone_file_response(message, response_name):
     try:
-        return json.loads(message)
-    except json.JSONDecodeError as error:
-        raise RuntimeError("The phone returned an invalid file response.") from error
+        decoded = base64.b64decode(message, validate=True).decode("utf-8")
+        response = json.loads(decoded)
+        if not isinstance(response, dict):
+            raise ValueError("Phone file response must be a JSON object.")
+        return response
+    except (binascii.Error, UnicodeDecodeError, json.JSONDecodeError, ValueError) as error:
+        raise RuntimeError(f"The phone returned an invalid {response_name}.") from error
 
 
 def copy_exact(source, destination, size):
@@ -403,7 +413,10 @@ def perform_phone_file_operation(request):
     operation = request.get("operation")
     if not isinstance(device_id, str) or not isinstance(operation, str):
         raise ValueError("A connected phone and file operation are required.")
-    allowed = {"info", "list", "mkdir", "delete", "rename", "copy", "move", "upload", "download"}
+    allowed = {
+        "info", "list", "mkdir", "delete", "rename", "copy", "move",
+        "upload", "download", "install-apk",
+    }
     if operation not in allowed:
         raise ValueError("Unsupported phone-file operation.")
     request_id = uuid.uuid4().hex
@@ -417,7 +430,7 @@ def perform_phone_file_operation(request):
     transfer_state = None
     temp_path = None
     try:
-        if operation in ("upload", "download"):
+        if operation in ("upload", "download", "install-apk"):
             token = secrets.token_hex(24)
             transfer_queue = queue.Queue(maxsize=1)
             transfer_done = threading.Event()
@@ -433,12 +446,26 @@ def perform_phone_file_operation(request):
                 "port": FILE_TRANSFER_PORT,
                 "token": token,
             })
-            if operation == "upload":
+            if operation in ("upload", "install-apk"):
                 source_path = pathlib.Path(request.get("localPath", ""))
                 if not source_path.is_file():
-                    raise ValueError("Select a regular local file to upload.")
+                    raise ValueError("Select a regular local APK file.")
+                if operation == "install-apk":
+                    if source_path.suffix.lower() != ".apk":
+                        raise ValueError("Select a file with the .apk extension.")
+                    if not zipfile.is_zipfile(source_path):
+                        raise ValueError("The selected file is not a valid APK archive.")
+                    with zipfile.ZipFile(source_path) as apk:
+                        try:
+                            apk.getinfo("AndroidManifest.xml")
+                        except KeyError:
+                            raise ValueError("The selected archive is not an Android APK.")
                 size = source_path.stat().st_size
-                if size > 2 * 1024 * 1024 * 1024:
+                if operation == "install-apk" and (
+                    size <= 0 or size > 250 * 1024 * 1024
+                ):
+                    raise ValueError("APK must be between 1 byte and 250 MiB.")
+                if operation == "upload" and size > 2 * 1024 * 1024 * 1024:
                     raise ValueError("File exceeds the 2 GiB transfer limit.")
                 remote.update({
                     "name": source_path.name,
@@ -458,7 +485,7 @@ def perform_phone_file_operation(request):
         result = request_phone_file(device, responses, request_id, remote)
         if result.get("ok") is not True:
             raise RuntimeError(result.get("error", "Phone file operation failed."))
-        if operation not in ("upload", "download"):
+        if operation not in ("upload", "download", "install-apk"):
             return result
 
         size = result.get("size")
@@ -470,7 +497,7 @@ def perform_phone_file_operation(request):
             raise RuntimeError("The phone did not start the file transfer.") from error
         try:
             transfer_connection.settimeout(120)
-            if operation == "upload":
+            if operation in ("upload", "install-apk"):
                 with pathlib.Path(request["localPath"]).open("rb") as source:
                     with transfer_connection.makefile("wb") as target:
                         copy_exact(source, target, size)
@@ -483,14 +510,18 @@ def perform_phone_file_operation(request):
             transfer_state["done"].set()
             transfer_connection.close()
         try:
-            result = json.loads(responses.get(timeout=30))
+            result = decode_phone_file_response(
+                responses.get(timeout=30), "transfer result"
+            )
         except queue.Empty as error:
             raise RuntimeError("The phone did not confirm the completed transfer.") from error
-        except json.JSONDecodeError as error:
-            raise RuntimeError("The phone returned an invalid transfer result.") from error
         if result.get("ok") is not True:
             raise RuntimeError(result.get("error", "Phone file transfer failed."))
-        return {"ok": True, "name": result.get("name", request.get("name", "")), "size": size}
+        return {
+            "ok": True,
+            "name": result.get("name", request.get("name", "")),
+            "size": size,
+        }
     finally:
         with PRESENCE_LOCK:
             PENDING_FILE_REQUESTS.pop(request_id, None)
@@ -585,6 +616,21 @@ def camera_control_server():
 
                 if action == "files":
                     result = perform_phone_file_operation(request)
+                    self.wfile.write(
+                        (json.dumps(result, ensure_ascii=False) + "\n").encode("utf-8")
+                    )
+                    return
+
+                if action == "install-apk":
+                    apk_path = request.get("path")
+                    device_id = request.get("id")
+                    if not isinstance(apk_path, str) or not isinstance(device_id, str):
+                        raise ValueError("An APK path and connected phone are required.")
+                    result = perform_phone_file_operation({
+                        "deviceId": device_id,
+                        "operation": "install-apk",
+                        "localPath": apk_path,
+                    })
                     self.wfile.write(
                         (json.dumps(result, ensure_ascii=False) + "\n").encode("utf-8")
                     )
@@ -748,10 +794,17 @@ def main():
         print(error, file=sys.stderr)
         return 1
     try:
-        from pc_remote import get_or_create_pin, start_server as start_pc_remote_server
+        from pc_remote import (
+            get_or_create_fingerprint_alias,
+            get_or_create_pin,
+            start_server as start_pc_remote_server,
+        )
 
         pc_remote_pin = get_or_create_pin("pc-remote.pin")
         pc_remote_server = start_pc_remote_server(pc_remote_pin)
+        pc_fingerprint_alias = get_or_create_fingerprint_alias(
+            pc_remote_server.fingerprint
+        )
     except (OSError, RuntimeError, subprocess.SubprocessError) as error:
         server.close()
         presence_server.close()
@@ -780,6 +833,7 @@ def main():
     print(f"Standby connection port: {PRESENCE_PORT}")
     print(f"Shared-file transfer port: {FILE_TRANSFER_PORT}")
     print(f"Secure PC remote port: {PC_REMOTE_PORT}")
+    print(f"PC TLS fingerprint code: {pc_fingerprint_alias}")
     print(f"PC remote TLS certificate SHA-256: {pc_remote_server.fingerprint}")
     print(f"PC remote session PIN: {pc_remote_pin}")
     print(f"Pairing PIN: {pin}")

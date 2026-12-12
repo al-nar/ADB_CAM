@@ -21,6 +21,7 @@ MAX_STATUS_SIZE = 4096
 MAX_TYPED_TEXT_BYTES = 16000
 STATUS_PACKET_MARKER = -1
 AUDIO_PACKET_MARKER = -2
+STOP_PACKET_MARKER = -3
 AUDIO_TRACKS = {1: "microphone", 2: "playback"}
 
 
@@ -54,6 +55,7 @@ class MirrorViewer(Gtk.Window):
         self.scrollbar_drag_y = None
         self.scrollbar_position = 0.5
         self.closed = False
+        self.phone_stopped = False
         self.record_process = None
         self.zoom = 1.0
         self.current_fps = 0.0
@@ -290,6 +292,7 @@ class MirrorViewer(Gtk.Window):
             connection.close()
             return
         self.connection = connection
+        self.phone_stopped = False
         self.frame_data = None
         self.frame_surface = None
         self.frame_width = 0
@@ -1036,6 +1039,10 @@ class MirrorViewer(Gtk.Window):
                 if header is None:
                     break
                 size = int.from_bytes(header, "big", signed=True)
+                if size == STOP_PACKET_MARKER:
+                    self.phone_stopped = True
+                    GLib.idle_add(self.finish_phone_stop, connection)
+                    return
                 if size == STATUS_PACKET_MARKER:
                     status_size_bytes = receive_exact(connection, 4)
                     if status_size_bytes is None:
@@ -1081,8 +1088,15 @@ class MirrorViewer(Gtk.Window):
         except (OSError, ValueError) as error:
             disconnect_message = f"Connection ended · {error}"
         finally:
-            if not self.closed and self.connection is connection:
+            if not self.closed and not self.phone_stopped and self.connection is connection:
                 GLib.idle_add(self.show_disconnected, disconnect_message, connection)
+
+    def finish_phone_stop(self, connection):
+        if self.closed or self.connection is not connection:
+            return GLib.SOURCE_REMOVE
+        self.status.set_text("Mirroring stopped by phone.")
+        self.destroy()
+        return GLib.SOURCE_REMOVE
 
     def show_disconnected(self, message, connection):
         if not self.closed:

@@ -36,7 +36,8 @@ fi
 for entry in \
     "record-toggle:record-toggle.sh" \
     "record-toggleclear:record-toggleclear.sh" \
-    "adb-cam:adb-cam.sh"
+    "adb-cam:adb-cam.sh" \
+    "cam:adb-cam.sh"
 do
     name=${entry%%:*}
     source=${entry#*:}
@@ -72,7 +73,10 @@ for file in \
     rec-dialog.py \
     circle-cam.py \
     phone-camera-bridge.py \
+    pc-credentials.py \
+    pc_location.py \
     phone-file-manager.py \
+    phone-install.py \
     phone-mirror.py \
     mirror-viewer.py \
     direct-mirror.apk \

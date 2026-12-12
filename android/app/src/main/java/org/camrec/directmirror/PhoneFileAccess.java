@@ -19,12 +19,15 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.IOException;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
+import java.util.zip.ZipFile;
 
 final class PhoneFileAccess {
     static final String PREFERENCES = "camrec_shared_files";
@@ -41,10 +44,18 @@ final class PhoneFileAccess {
         final String token;
         final long size;
         final String name;
+        final File installFile;
 
         Transfer(
                 Uri uri, boolean upload, String host, int port, String requestId,
                 String token, long size, String name
+        ) {
+            this(uri, upload, host, port, requestId, token, size, name, null);
+        }
+
+        Transfer(
+                Uri uri, boolean upload, String host, int port, String requestId,
+                String token, long size, String name, File installFile
         ) {
             this.uri = uri;
             this.upload = upload;
@@ -54,6 +65,11 @@ final class PhoneFileAccess {
             this.token = token;
             this.size = size;
             this.name = name;
+            this.installFile = installFile;
+        }
+
+        boolean isInstallApk() {
+            return installFile != null;
         }
 
         JSONObject readyResponse() throws Exception {
@@ -66,6 +82,10 @@ final class PhoneFileAccess {
     }
 
     private PhoneFileAccess() {
+    }
+
+    static File terminalInstallFile(Context context) {
+        return new File(context.getCacheDir(), "camrec-terminal-install.apk");
     }
 
     static boolean hasFolderAccess(Context context) {
@@ -104,7 +124,6 @@ final class PhoneFileAccess {
     static Transfer prepareTransfer(
             Context context, JSONObject request, String requestId
     ) throws Exception {
-        Uri tree = requireTreeUri(context);
         String operation = request.optString("operation", "");
         String host = request.getString("host");
         int port = request.getInt("port");
@@ -112,6 +131,25 @@ final class PhoneFileAccess {
         if (port != 28747 || !token.matches("[0-9a-f]{48}")) {
             throw new IOException("Invalid file-transfer endpoint.");
         }
+        if ("install-apk".equals(operation)) {
+            String name = checkedName(request.getString("name"));
+            if (!name.toLowerCase(Locale.ROOT).endsWith(".apk")) {
+                throw new IOException("Choose a file with the .apk extension.");
+            }
+            long size = request.getLong("size");
+            if (size <= 0 || size > 250L * 1024 * 1024) {
+                throw new IOException("APK must be between 1 byte and 250 MiB.");
+            }
+            File installFile = terminalInstallFile(context);
+            String expectedParent = context.getCacheDir().getCanonicalPath();
+            if (!expectedParent.equals(installFile.getCanonicalFile().getParent())) {
+                throw new IOException("APK destination is outside app storage.");
+            }
+            return new Transfer(
+                    null, true, host, port, requestId, token, size, name, installFile
+            );
+        }
+        Uri tree = requireTreeUri(context);
         if ("upload".equals(operation)) {
             String name = checkedName(request.getString("name"));
             long size = request.getLong("size");
@@ -173,13 +211,18 @@ final class PhoneFileAccess {
                     throw new IOException("Desktop rejected the file transfer.");
                 }
                 if (transfer.upload) {
+                    OutputStream target = transfer.isInstallApk()
+                            ? new FileOutputStream(transfer.installFile, false)
+                            : context.getContentResolver().openOutputStream(transfer.uri, "w");
                     try (InputStream input = socket.getInputStream();
-                         OutputStream file = context.getContentResolver()
-                                 .openOutputStream(transfer.uri, "w")) {
+                         OutputStream file = target) {
                         if (file == null) {
                             throw new IOException("Android could not write the destination file.");
                         }
                         copyExact(input, file, transfer.size);
+                    }
+                    if (transfer.isInstallApk()) {
+                        validateApk(transfer.installFile);
                     }
                 } else {
                     try (InputStream file = context.getContentResolver()
@@ -194,7 +237,11 @@ final class PhoneFileAccess {
                 }
             }
         } catch (Exception error) {
-            if (transfer.upload) {
+            if (transfer.isInstallApk()) {
+                if (transfer.installFile.exists() && !transfer.installFile.delete()) {
+                    error.addSuppressed(new IOException("Could not remove incomplete APK."));
+                }
+            } else if (transfer.upload) {
                 try {
                     DocumentsContract.deleteDocument(
                             context.getContentResolver(), transfer.uri
@@ -202,6 +249,20 @@ final class PhoneFileAccess {
                 } catch (Exception cleanupError) {
                     error.addSuppressed(cleanupError);
                 }
+            }
+
+            throw error;
+        }
+    }
+
+    private static void validateApk(File apk) throws IOException {
+        try (ZipFile archive = new ZipFile(apk)) {
+            if (archive.getEntry("AndroidManifest.xml") == null) {
+                throw new IOException("The selected file is not a valid Android APK.");
+            }
+        } catch (IOException error) {
+            if (apk.exists() && !apk.delete()) {
+                error.addSuppressed(new IOException("Could not remove invalid APK."));
             }
             throw error;
         }

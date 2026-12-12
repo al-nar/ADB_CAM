@@ -14,30 +14,18 @@ import signal
 import shutil
 import ssl
 import stat
+import string
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 
 
 PORT = 28748
 MAX_REQUEST = 16_384
-KEYS = {
-    "BACKSPACE": "BackSpace",
-    "DELETE": "Delete",
-    "ENTER": "Return",
-    "ESCAPE": "Escape",
-    "TAB": "Tab",
-    "UP": "Up",
-    "DOWN": "Down",
-    "LEFT": "Left",
-    "RIGHT": "Right",
-    "HOME": "Home",
-    "END": "End",
-    "PAGE_UP": "Prior",
-    "PAGE_DOWN": "Next",
-}
+MAX_PC_FILE_DOWNLOAD_SIZE = 2 * 1024 * 1024 * 1024
 
 
 def get_or_create_pin(filename):
@@ -125,6 +113,51 @@ def certificate_files():
     return certificate, private_key, fingerprint
 
 
+def get_or_create_fingerprint_alias(fingerprint):
+    if not re.fullmatch(r"[0-9a-f]{64}", fingerprint):
+        raise ValueError("Invalid PC TLS certificate fingerprint.")
+    directory = pathlib.Path(
+        os.environ.get("XDG_CONFIG_HOME", pathlib.Path.home() / ".config")
+    ) / "cam-rec-mirror" / "remote"
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if directory.is_symlink() or directory.stat().st_uid != os.getuid():
+        raise OSError("The remote-control settings folder is not owned by this user.")
+    directory.chmod(0o700)
+    path = directory / "pc-remote.alias"
+    try:
+        metadata = path.lstat()
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.getuid():
+            raise OSError("The saved PC fingerprint code is not a trusted file.")
+        if metadata.st_mode & 0o077:
+            path.chmod(0o600)
+        saved_alias, saved_fingerprint = path.read_text(encoding="ascii").strip().split()
+        if re.fullmatch(r"[a-z]{5}", saved_alias) and secrets.compare_digest(
+                saved_fingerprint, fingerprint):
+            return saved_alias
+    except FileNotFoundError:
+        pass
+    except (UnicodeError, ValueError):
+        pass
+
+    alias = "".join(secrets.choice(string.ascii_lowercase) for _ in range(5))
+    temporary_path = None
+    try:
+        descriptor, temporary_name = tempfile.mkstemp(
+            prefix=".pc-remote.alias.", dir=directory
+        )
+        temporary_path = pathlib.Path(temporary_name)
+        os.fchmod(descriptor, 0o600)
+        with os.fdopen(descriptor, "w", encoding="ascii") as output:
+            output.write(f"{alias} {fingerprint}\n")
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(temporary_path, path)
+    finally:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
+    return alias
+
+
 def screen_size():
     result = subprocess.run(
         ["xrandr", "--current"],
@@ -145,12 +178,14 @@ class PcRemoteServer(http.server.ThreadingHTTPServer):
 
     def __init__(self, pin, host="0.0.0.0"):
         certificate, private_key, self.fingerprint = certificate_files()
+        self.fingerprint_alias = get_or_create_fingerprint_alias(self.fingerprint)
         self.pin = pin
         self.auth_lock = threading.Lock()
         self.auth_failures = {}
         self.unlock_lock = threading.Lock()
         self.unlock_failures = {}
         self.screen_lock = threading.Lock()
+        self.camera_lock = threading.Lock()
         super().__init__((host, PORT), PcRemoteHandler)
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.minimum_version = ssl.TLSVersion.TLSv1_2
@@ -174,6 +209,82 @@ class PcRemoteHandler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        parsed_path = urllib.parse.urlsplit(self.path)
+        if parsed_path.path in ("/v1/files", "/v1/files/download"):
+            if not self.authorized():
+                return
+            query = urllib.parse.parse_qs(parsed_path.query, keep_blank_values=True)
+            relative_path = query.get("path", [""])[0]
+            try:
+                target = self.resolve_pc_file_path(relative_path)
+                if parsed_path.path == "/v1/files":
+                    if not target.is_dir():
+                        raise ValueError("The selected PC folder is unavailable.")
+                    offset_value = query.get("offset", ["0"])[0]
+                    if not offset_value.isdigit() or len(offset_value) > 6:
+                        raise ValueError("Invalid PC file list offset.")
+                    self.send_json(200, self.list_pc_files(target, int(offset_value)))
+                else:
+                    self.send_pc_file(target)
+            except (OSError, RuntimeError, ValueError) as error:
+                self.send_json(400, {"error": str(error)})
+            return
+        fingerprint_alias_match = re.fullmatch(
+            r"/v1/fingerprint/([a-z]{5})", self.path
+        )
+        if fingerprint_alias_match:
+            if not self.authorized():
+                return
+            supplied_alias = fingerprint_alias_match.group(1)
+            if not secrets.compare_digest(supplied_alias, self.server.fingerprint_alias):
+                self.send_json(404, {"error": "PC fingerprint code was not recognized."})
+                return
+            self.send_json(200, {
+                "alias": self.server.fingerprint_alias,
+                "fingerprint": self.server.fingerprint,
+            })
+            return
+        if self.path == "/v1/location":
+            if not self.authorized():
+                return
+            try:
+                from pc_location import get_pc_location
+
+                self.send_json(200, {"location": get_pc_location()})
+            except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+                self.send_json(503, {"error": str(error)})
+            return
+        if self.path == "/v1/apk":
+            if not self.authorized():
+                return
+            apk_path = pathlib.Path(__file__).with_name("direct-mirror.apk")
+            try:
+                metadata = apk_path.lstat()
+                if (not stat.S_ISREG(metadata.st_mode)
+                        or metadata.st_uid != os.getuid()
+                        or not 0 < metadata.st_size <= 250 * 1024 * 1024):
+                    raise OSError("The PC APK file is not a trusted regular file.")
+                apk = apk_path.open("rb")
+            except OSError as error:
+                self.send_json(404, {"error": str(error)})
+                return
+            with apk:
+                self.send_response(200)
+                self.send_header(
+                    "Content-Type", "application/vnd.android.package-archive"
+                )
+                self.send_header("Content-Length", str(metadata.st_size))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header(
+                    "Content-Disposition", 'attachment; filename="direct-mirror.apk"'
+                )
+                self.end_headers()
+                try:
+                    while chunk := apk.read(64 * 1024):
+                        self.wfile.write(chunk)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+            return
         if self.path == "/v1/apps":
             if not self.authorized():
                 return
@@ -190,32 +301,57 @@ class PcRemoteHandler(http.server.BaseHTTPRequestHandler):
             except (OSError, RuntimeError, subprocess.SubprocessError) as error:
                 self.send_json(503, {"error": str(error)})
             return
-        if self.path != "/v1/screen-stream":
+        if self.path not in ("/v1/screen-stream", "/v1/camera-stream"):
             self.send_error(404)
             return
         if not self.authorized():
             return
-        if not self.server.screen_lock.acquire(blocking=False):
-            self.send_json(429, {"error": "A PC screen stream is already active."})
+        camera_stream = self.path == "/v1/camera-stream"
+        stream_lock = self.server.camera_lock if camera_stream else self.server.screen_lock
+        if not stream_lock.acquire(blocking=False):
+            message = "A PC camera stream is already active." if camera_stream else (
+                "A PC screen stream is already active."
+            )
+            self.send_json(429, {"error": message})
             return
         capture = None
         headers_sent = False
         try:
-            width, height = screen_size()
-            display = os.environ.get("DISPLAY", ":0")
-            capture = subprocess.Popen(
-                [
+            if camera_stream:
+                camera_device = os.environ.get("CAMREC_PC_CAMERA_DEVICE", "/dev/video0")
+                try:
+                    device_info = os.stat(camera_device)
+                except OSError as error:
+                    raise RuntimeError(
+                        f"PC camera device is unavailable: {camera_device}"
+                    ) from error
+                if not stat.S_ISCHR(device_info.st_mode):
+                    raise RuntimeError(
+                        f"PC camera path is not a video device: {camera_device}"
+                    )
+                capture_arguments = [
+                    "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
+                    "-f", "v4l2", "-i", camera_device,
+                    "-vf", "fps=5,scale=960:-2",
+                    "-q:v", "7", "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1",
+                ]
+            else:
+                width, height = screen_size()
+                display = os.environ.get("DISPLAY", ":0")
+                capture_arguments = [
                     "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
                     "-f", "x11grab", "-framerate", "8",
                     "-video_size", f"{width}x{height}",
                     "-i", f"{display}+0,0", "-vf", "scale=1280:-2",
-                    "-q:v", "7", "-f", "image2pipe", "-vcodec", "mjpeg",
-                    "pipe:1",
-                ],
+                    "-q:v", "7", "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1",
+                ]
+            capture = subprocess.Popen(
+                capture_arguments,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
             )
-            frame = self.read_jpeg_frame(capture.stdout)
+            stream_name = "PC camera" if camera_stream else "PC screen"
+            frame = self.read_jpeg_frame(capture.stdout, stream_name)
             self.send_response(200)
             self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
             self.send_header("Cache-Control", "no-store")
@@ -229,12 +365,13 @@ class PcRemoteHandler(http.server.BaseHTTPRequestHandler):
                     + b"\r\n\r\n" + frame + b"\r\n"
                 )
                 self.wfile.flush()
-                frame = self.read_jpeg_frame(capture.stdout)
+                frame = self.read_jpeg_frame(capture.stdout, stream_name)
         except (BrokenPipeError, ConnectionResetError):
             pass
         except (OSError, RuntimeError, subprocess.SubprocessError) as error:
             if headers_sent:
-                print(f"PC screen stream ended: {error}", file=sys.stderr)
+                stream_name = "PC camera" if camera_stream else "PC screen"
+                print(f"{stream_name} stream ended: {error}", file=sys.stderr)
             else:
                 self.send_json(503, {"error": str(error)})
         finally:
@@ -248,15 +385,108 @@ class PcRemoteHandler(http.server.BaseHTTPRequestHandler):
             if capture is not None:
                 if capture.stdout:
                     capture.stdout.close()
-            self.server.screen_lock.release()
+            stream_lock.release()
 
     @staticmethod
-    def read_jpeg_frame(stream):
+    def resolve_pc_file_path(relative_path):
+        if not isinstance(relative_path, str) or "\x00" in relative_path:
+            raise ValueError("Invalid PC file path.")
+        if len(relative_path) > 4096 or pathlib.PurePosixPath(relative_path).is_absolute():
+            raise ValueError("PC file path is invalid or too long.")
+        parts = pathlib.PurePosixPath(relative_path).parts
+        if any(part in (".", "..") or part.startswith(".") for part in parts):
+            raise ValueError("Hidden files and parent-folder paths are not available.")
+        home = pathlib.Path.home().resolve(strict=True)
+        target = home.joinpath(*parts)
+        resolved = target.resolve(strict=True)
+        try:
+            resolved.relative_to(home)
+        except ValueError as error:
+            raise ValueError("PC file access is limited to your home folder.") from error
+        if resolved.is_symlink():
+            raise ValueError("Symbolic links are not available in the PC file browser.")
+        return resolved
+
+    @classmethod
+    def list_pc_files(cls, directory, offset=0):
+        entries = []
+        home = pathlib.Path.home().resolve(strict=True)
+        relative_directory = directory.relative_to(home)
+        with os.scandir(directory) as children:
+            for child in children:
+                if child.name.startswith("."):
+                    continue
+                try:
+                    if child.is_symlink():
+                        continue
+                    relative_child = (relative_directory / child.name).as_posix()
+                    item_path = cls.resolve_pc_file_path(relative_child)
+                    item_stat = child.stat(follow_symlinks=False)
+                except (OSError, RuntimeError, ValueError):
+                    continue
+                is_directory = stat.S_ISDIR(item_stat.st_mode)
+                is_file = stat.S_ISREG(item_stat.st_mode)
+                if not (is_directory or is_file):
+                    continue
+                relative = item_path.relative_to(pathlib.Path.home().resolve()).as_posix()
+                entries.append({
+                    "name": child.name,
+                    "path": relative,
+                    "directory": is_directory,
+                    "size": item_stat.st_size if is_file else 0,
+                })
+                if len(entries) >= 100_000:
+                    break
+        entries.sort(key=lambda entry: (not entry["directory"], entry["name"].casefold()))
+        page_size = 200
+        page = entries[offset:offset + page_size]
+        return {
+            "entries": page,
+            "offset": offset,
+            "total": len(entries),
+            "has_more": offset + len(page) < len(entries),
+        }
+
+    def send_pc_file(self, path):
+        if not path.is_file():
+            raise ValueError("The selected PC item is not a regular file.")
+        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        with os.fdopen(descriptor, "rb") as source:
+            metadata = os.fstat(source.fileno())
+            if not stat.S_ISREG(metadata.st_mode):
+                raise ValueError("The selected PC item is not a regular file.")
+            if metadata.st_size > MAX_PC_FILE_DOWNLOAD_SIZE:
+                raise ValueError("This PC file is larger than the 2 GB download limit.")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(metadata.st_size))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header(
+                "Content-Disposition",
+                "attachment; filename*=UTF-8''"
+                + urllib.parse.quote(path.name, safe=""),
+            )
+            self.end_headers()
+            try:
+                remaining = metadata.st_size
+                while remaining:
+                    chunk = source.read(min(64 * 1024, remaining))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    remaining -= len(chunk)
+            except (BrokenPipeError, ConnectionResetError):
+                return
+            except OSError as error:
+                self.log_error("PC file transfer failed: %s", error)
+
+    @staticmethod
+    def read_jpeg_frame(stream, stream_name="PC screen"):
         data = bytearray()
         while True:
             chunk = stream.read1(16_384)
             if not chunk:
-                raise RuntimeError("The PC screen capture stream ended.")
+                raise RuntimeError(f"The {stream_name} capture stream ended.")
             data.extend(chunk)
             start = data.find(b"\xff\xd8")
             if start < 0:
@@ -270,8 +500,32 @@ class PcRemoteHandler(http.server.BaseHTTPRequestHandler):
                 raise RuntimeError("The PC screen frame exceeded its size limit.")
 
     def do_POST(self):
+        parsed_path = urllib.parse.urlsplit(self.path)
+        if parsed_path.path == "/v1/files/upload":
+            if not self.authorized():
+                return
+            query = urllib.parse.parse_qs(parsed_path.query, keep_blank_values=True)
+            try:
+                target = self.resolve_pc_upload_target(
+                    query.get("directory", [""])[0],
+                    query.get("name", [""])[0],
+                )
+                size_header = self.headers.get("Content-Length")
+                if size_header is None or not size_header.isdigit():
+                    self.send_json(411, {"error": "A valid upload size is required."})
+                    return
+                size = int(size_header)
+                if size > MAX_PC_FILE_DOWNLOAD_SIZE:
+                    self.send_json(413, {"error": "Uploads are limited to 2 GB."})
+                    return
+                self.receive_pc_file_upload(target, size)
+            except FileExistsError as error:
+                self.send_json(409, {"error": str(error)})
+            except (OSError, RuntimeError, ValueError) as error:
+                self.send_json(400, {"error": str(error)})
+            return
         if self.path not in (
-                "/v1/input", "/v1/action", "/v1/apps/launch", "/v1/windows/close",
+                "/v1/action", "/v1/apps/launch", "/v1/windows/close",
                 "/v1/unlock", "/v1/diagnostics", "/v1/password/change"):
             self.send_error(404)
             return
@@ -283,10 +537,7 @@ class PcRemoteHandler(http.server.BaseHTTPRequestHandler):
                 self.send_json(413, {"error": "Invalid input request size."})
                 return
             request = json.loads(self.rfile.read(size))
-            if self.path == "/v1/input":
-                self.perform_input(request)
-                self.send_json(200, {"ok": True})
-            elif self.path == "/v1/apps/launch":
+            if self.path == "/v1/apps/launch":
                 self.send_json(200, {"ok": True, "message": self.launch_desktop_app(request)})
             elif self.path == "/v1/windows/close":
                 self.send_json(
@@ -342,42 +593,51 @@ class PcRemoteHandler(http.server.BaseHTTPRequestHandler):
             return False
         return True
 
-    @staticmethod
-    def perform_input(request):
-        if not isinstance(request, dict):
-            raise ValueError("Invalid input request.")
-        action = request.get("action")
-        if action == "click":
-            x, y = request.get("x"), request.get("y")
-            if (not isinstance(x, (int, float)) or not isinstance(y, (int, float))
-                    or not 0 <= x <= 1 or not 0 <= y <= 1):
-                raise ValueError("Click coordinates must be normalized between zero and one.")
-            width, height = screen_size()
-            subprocess.run(
-                ["xdotool", "mousemove", str(round(x * (width - 1))),
-                 str(round(y * (height - 1))), "click", "1"],
-                check=True, timeout=3,
+    @classmethod
+    def resolve_pc_upload_target(cls, relative_directory, name):
+        if (not isinstance(name, str) or not name or name in (".", "..")
+                or name.startswith(".") or "/" in name or "\\" in name
+                or "\x00" in name or len(name.encode("utf-8")) > 255):
+            raise ValueError("Invalid PC destination filename.")
+        directory = cls.resolve_pc_file_path(relative_directory)
+        if not directory.is_dir():
+            raise ValueError("The selected PC destination is not a folder.")
+        target = directory / name
+        if target.exists() or target.is_symlink():
+            raise FileExistsError(
+                "A file with that name already exists on the PC; rename it first."
             )
-        elif action == "key":
-            key = request.get("key")
-            if not isinstance(key, str) or key not in KEYS:
-                raise ValueError("That keyboard key is not available.")
-            subprocess.run(
-                ["xdotool", "key", "--clearmodifiers", KEYS[key]],
-                check=True, timeout=3,
-            )
-        elif action == "text":
-            text = request.get("text")
-            if not isinstance(text, str) or not text or len(text) > 500:
-                raise ValueError("Text must contain between 1 and 500 characters.")
-            if any(ord(char) < 32 and char not in "\t\n" for char in text):
-                raise ValueError("Control characters are not accepted as typed text.")
-            subprocess.run(
-                ["xdotool", "type", "--clearmodifiers", "--delay", "0", "--", text],
-                check=True, timeout=10,
-            )
-        else:
-            raise ValueError("Unsupported PC input action.")
+        return target
+
+    def receive_pc_file_upload(self, target, size):
+        descriptor, temporary_name = tempfile.mkstemp(
+            prefix=".camrec-upload-", dir=target.parent
+        )
+        temporary_path = pathlib.Path(temporary_name)
+        try:
+            with os.fdopen(descriptor, "wb") as output:
+                remaining = size
+                while remaining:
+                    chunk = self.rfile.read(min(64 * 1024, remaining))
+                    if not chunk:
+                        raise ValueError("The phone upload ended before the file was complete.")
+                    output.write(chunk)
+                    remaining -= len(chunk)
+                output.flush()
+                os.fsync(output.fileno())
+            try:
+                os.link(temporary_path, target)
+            except FileExistsError:
+                raise FileExistsError(
+                    "A file with that name already exists on the PC; rename it first."
+                ) from None
+            self.send_json(201, {
+                "name": target.name,
+                "path": target.relative_to(pathlib.Path.home().resolve()).as_posix(),
+                "size": size,
+            })
+        finally:
+            temporary_path.unlink(missing_ok=True)
 
     @classmethod
     def desktop_app_entries(cls):

@@ -53,6 +53,7 @@ commands=(
     "record-toggle:record-toggle.sh"
     "record-toggleclear:record-toggleclear.sh"
     "adb-cam:adb-cam.sh"
+    "cam:adb-cam.sh"
 )
 files=(
     record-toggle.sh
@@ -64,8 +65,11 @@ files=(
     rec-dialog.py
     circle-cam.py
     phone-camera-bridge.py
+    pc-credentials.py
+    pc_location.py
     pc_remote.py
     phone-file-manager.py
+    phone-install.py
     phone-mirror.py
     mirror-viewer.py
     mirror_viewer.py

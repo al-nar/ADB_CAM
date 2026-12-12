@@ -74,11 +74,15 @@ public final class PhonePresenceService extends Service {
                         new String(requestBytes, StandardCharsets.UTF_8)
                 );
                 String action = request.optString("operation", "");
-                if ("upload".equals(action) || "download".equals(action)) {
+                if ("upload".equals(action) || "download".equals(action)
+                        || "install-apk".equals(action)) {
                     PhoneFileAccess.Transfer transfer =
                             PhoneFileAccess.prepareTransfer(this, request, requestId);
                     sendFileResponse(requestId, transfer.readyResponse());
                     PhoneFileAccess.transfer(this, transfer);
+                    if (transfer.isInstallApk()) {
+                        notifyInstallApkReady(transfer.name);
+                    }
                     sendFileResponse(requestId, new JSONObject().put("ok", true));
                 } else {
                     sendFileResponse(requestId, PhoneFileAccess.execute(this, request));
@@ -421,6 +425,36 @@ public final class PhonePresenceService extends Service {
                 .setContentIntent(contentPending)
                 .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Disconnect", disconnectPending)
                 .build();
+    }
+
+    private void notifyInstallApkReady(String name) {
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        String channelId = "apk_install_requests";
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            manager.createNotificationChannel(new NotificationChannel(
+                    channelId, "APK install requests", NotificationManager.IMPORTANCE_DEFAULT
+            ));
+        }
+        Intent review = new Intent(this, AndroidToolsActivity.class)
+                .putExtra(AndroidToolsActivity.EXTRA_REVIEW_TERMINAL_APK, true);
+        PendingIntent reviewPending = PendingIntent.getActivity(
+                this, 4104, review,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
+        Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                ? new Notification.Builder(this, channelId)
+                : new Notification.Builder(this);
+        try {
+            manager.notify(4104, builder
+                    .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                    .setContentTitle("APK ready to install")
+                    .setContentText(name + " is ready. Tap to review and install.")
+                    .setAutoCancel(true)
+                    .setContentIntent(reviewPending)
+                    .build());
+        } catch (SecurityException error) {
+            Log.w(TAG, "APK is ready, but Android blocked the install notification.", error);
+        }
     }
 
     private void connectLoop() {

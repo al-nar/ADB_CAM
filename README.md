@@ -60,6 +60,32 @@ Allow inbound TCP ports `28745` and `28747` from the phone; port `28747` is used
 for file data. Android grants access only to the selected folder and its
 contents. Android private app data and protected system files are not
 accessible.
+To send an APK from the computer without ADB, run `cam install /path/to/app.apk`
+(or `adb-cam install /path/to/app.apk`) while the receiver is running and the
+phone is connected in standby. Tap the install notification on the phone, or
+open **Android Device Tools** and choose **Review APK sent from computer**.
+Android still requires its per-app unknown-source permission and explicit
+confirmation in the system installer; this command does not silently install
+apps.
+
+The Android app's **Apps** tab includes **Android device tools** for installing
+an APK selected through Android's document picker, downloading the latest PC
+build over the pinned TLS connection, launching visible apps, requesting
+ordinary app uninstall through Android's confirmation screen, granting a shared
+folder, opening the existing screen-sharing controls, and viewing basic device
+diagnostics. App launch and uninstall lists are searchable; hide apps from the
+CAM_REC list and restore them later with **Show hidden apps**. Hiding only
+affects CAM_REC's list and does not change the phone launcher. APK installation
+and uninstall remain subject to Android's
+per-app install permission and system confirmation; protected/system apps
+cannot be removed this way. Screen sharing uses Android's MediaProjection
+approval. These app-level tools do not provide a shell, unrestricted system
+logs, or Canta/Shizuku privileges.
+
+Android Studio's built-in device selector and debugger still require an
+authorized ADB connection (USB debugging or Wireless debugging). CAM_REC's
+no-ADB connection cannot register as an Android Studio device. The optional
+desktop ADB mode remains available for IDE discovery and debugging.
 
 The Android app validates the PC address, port, and PIN. It remembers the
 connection with Android Keystore encryption and reconnects after network drops,
@@ -87,20 +113,60 @@ Linux password policy. The entries are cleared after submission and are not
 saved.
 Apps provides fixed system,
 disk, network, and CAM_REC diagnostics; it does not accept arbitrary commands.
-PC file
-browsing, PC webcam streaming, and
-Wake-on-LAN are not available yet. **Wake screen** can turn on an awake PC's
+Wake-on-LAN is not available yet. **Wake screen** can turn on an awake PC's
 display; it cannot wake a PC that is sleeping or powered off.
 
-On Linux X11, the Screen tab can view and control the PC desktop. Start the
+On Linux X11, the Screen tab provides a view-only live PC desktop monitor. Start the
 CAM_REC mirror receiver, copy its printed SHA-256 TLS certificate fingerprint
 into Screen, verify the SHA-256 fingerprint, and enter the PC remote PIN.
 Both PC PINs persist across receiver restarts in owner-only config files.
-Android encrypts saved PINs with Keystore. Screen input uses the pinned TLS
-connection; typed text is not stored. Full screen rotates to landscape and
-starts slightly zoomed in; use **Fit screen** to reset. Navigation and typing
-controls hide after a few seconds or with **Hide controls**; use **Show controls**
-to reveal them again. Switching app tabs does not stop the PC live stream.
+Android encrypts saved PINs with Keystore. The PC screen is monitoring-only:
+taps, keyboard input, and typing controls are not provided. Open **Full screen**
+and use **Zoom in** to magnify the view; use **Fit screen** to reset. Switching
+app tabs does not stop the PC live stream. Full-screen controls fade after a
+few seconds; tap the image to show or hide them. Pinch to zoom and drag to pan
+the image locally. These gestures never send input to the PC.
+Uninstalling the Android app clears its saved connection and Keystore data.
+On the PC, run `cam credentials` to print the existing PC addresses, standby
+pairing PIN, remote PIN, and TLS fingerprint locally; no PINs are reset. Keep
+that terminal output private, then enter the address, port, and pairing PIN on
+Home and the remote PIN and five-letter fingerprint code under Screen. The
+five-letter code is a lookup label, not a cryptographic fingerprint. Its first
+lookup uses the remote PIN over TLS before the full certificate fingerprint is
+pinned for later requests during that app session. For stronger first-connection
+verification, enter the full SHA-256 fingerprint instead.
+The Home address field accepts a DNS name as well as an IPv4 address. With
+Tailscale connected on both devices, `cam credentials` also prints the PC's
+short Tailscale name and full MagicDNS name; use the short name first.
+The Screen tab also has a one-time **Find PC location** action. It requests a
+fix from the Linux GeoClue service only when tapped, displays coordinates and
+reported accuracy, and does not track the PC in the background. Location
+services, providers, and any required permission must be configured on the PC.
+CAM_REC then asks Android's system geocoder to resolve the coordinates to an
+address on the phone; the system geocoder may use its configured network provider.
+The location result also displays a Google Maps view with Road, Satellite,
+Terrain, and Hybrid options, plus an **Open in Google Maps** fallback. Loading
+the map shares the PC coordinates with Google. The address shows neighborhood,
+district/county, locality, region, and country as separate fields when Android's
+geocoder provides them; the PC coordinates and reported accuracy remain the
+most direct location data.
+The Files tab can browse and download regular files from the PC user's home folder
+over the authenticated, pinned-TLS connection. It excludes hidden entries and
+symbolic links and limits individual transfers to 2 GB. **Download** saves into
+the phone's `Downloads/CAM_REC` folder and verifies the published file size.
+**Send from phone** opens Android's file picker, then a separate PC folder picker
+to choose the upload destination. Existing PC files are never overwritten;
+refresh the folder listing after an upload.
+The Camera tab can also show the PC webcam as a live, view-only preview. It uses
+`/dev/video0` by default; set `CAMREC_PC_CAMERA_DEVICE` on the receiver to select
+another V4L2 device. The stream shares the secure pinned-TLS connection on port
+`28748`. Use **Full screen** for the same immersive, auto-hiding controls, pinch
+zoom, drag-to-pan, and orientation behavior as the PC screen view. Use
+**Zoom in** to crop the preview or **Fit to screen** to restore it.
+This preview is separate from the phone-camera feed used by the PC recorder.
+The Apps tab's Linux application list can be searched by app name or ID. Hide
+individual entries from the list and use **Show hidden apps** to restore them;
+this only changes CAM_REC's list on this phone.
 Password changes run `passwd` on the PC and require the current Linux password.
 Lock, sleep, and reboot require confirmation.
 
@@ -393,7 +459,7 @@ private if its source must remain private.
 On Debian/Ubuntu, install the Linux desktop suite `.deb`:
 
 ```bash
-sudo apt install ./cam-rec-mirror_1.1.26_amd64.deb
+sudo apt install ./cam-rec-mirror_1.1.27_amd64.deb
 ```
 
 This package includes both the Linux screen recorder and the phone mirror.
