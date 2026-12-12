@@ -42,7 +42,7 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription:
 Name: "firewall"; Description: "Allow CAM_REC phone connections through Windows Firewall (TCP 28743, 28745, 28747)"; GroupDescription: "Network access:"; Flags: checkedonce
 
 [Run]
-Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""if (-not (Get-NetFirewallRule -DisplayName 'CAM_REC Desktop Suite Phone Ports' -ErrorAction SilentlyContinue)) { New-NetFirewallRule -DisplayName 'CAM_REC Desktop Suite Phone Ports' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 28743,28745,28747 -RemoteAddress LocalSubnet,100.64.0.0/10 -Profile Any -ErrorAction Stop }"""; Verb: runas; Flags: shellexec runhidden waituntilterminated; Tasks: firewall
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""if (-not (Get-NetFirewallRule -DisplayName 'CAM_REC Desktop Suite Phone Ports' -ErrorAction SilentlyContinue)) {{ New-NetFirewallRule -DisplayName 'CAM_REC Desktop Suite Phone Ports' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 28743,28745,28747 -RemoteAddress LocalSubnet,100.64.0.0/10 -Profile Any -ErrorAction Stop }}"""; Verb: runas; Flags: shellexec runhidden waituntilterminated; Tasks: firewall
 Filename: "{app}\CAM_REC.exe"; Description: "Launch CAM_REC"; Flags: postinstall nowait skipifsilent
 
 [UninstallRun]
