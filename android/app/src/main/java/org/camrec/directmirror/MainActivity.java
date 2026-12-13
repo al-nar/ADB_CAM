@@ -38,6 +38,7 @@ import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.RadioButton;
@@ -64,16 +65,21 @@ public final class MainActivity extends Activity {
     private static final int DEFAULT_MIRROR_PORT = 28743;
     static final String CAMERA_PREFERENCES = "camrec_camera";
     static final String CAMERA_REQUESTS_ENABLED = "camera_requests_enabled";
-    private static final int BACKGROUND = Color.rgb(11, 17, 24);
-    private static final int CARD = Color.rgb(18, 29, 39);
-    private static final int FIELD = Color.rgb(10, 17, 23);
+    private static final int BACKGROUND = Color.rgb(10, 18, 29);
+    private static final int CARD = Color.rgb(28, 38, 58);
+    private static final int FIELD = Color.rgb(10, 19, 31);
     private static final int TEXT = Color.rgb(237, 244, 246);
-    private static final int MUTED = Color.rgb(158, 178, 188);
-    private static final int ACCENT = Color.rgb(91, 224, 195);
+    private static final int MUTED = Color.rgb(151, 174, 190);
+    private static final int ACCENT = Color.rgb(72, 218, 204);
+    private static final int BLUE = Color.rgb(57, 170, 246);
     private static final int WARNING = Color.rgb(246, 190, 113);
+    private static final int BORDER = Color.rgb(64, 86, 112);
     private static final long SESSION_REFRESH_MS = 500;
     private static final String[] TAB_LABELS = {
             "Home", "Screen", "Camera", "Files", "Apps", "Power"
+    };
+    private static final String[] TAB_ICONS = {
+            "⌂", "▣", "◉", "▤", "▦", "⏻"
     };
 
     private EditText hostInput;
@@ -81,6 +87,7 @@ public final class MainActivity extends Activity {
     private EditText pinInput;
     private TextView status;
     private TextView statusIndicator;
+    private TextView connectionBadge;
     private TextView controlsStatus;
     private TextView sessionStatus;
     private Button enableControls;
@@ -150,6 +157,10 @@ public final class MainActivity extends Activity {
     private Button pcChangePasswordButton;
     private TextView pcAppsStatus;
     private LinearLayout pcAppsList;
+    private LinearLayout pcWindowsSection;
+    private LinearLayout pcInstalledAppsSection;
+    private Button pcWindowsTabButton;
+    private Button pcInstalledAppsTabButton;
     private Button pcAppsRefreshButton;
     private Button pcAppsHiddenToggle;
     private EditText pcAppsSearchInput;
@@ -367,8 +378,8 @@ public final class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        getWindow().setStatusBarColor(BACKGROUND);
-        getWindow().setNavigationBarColor(BACKGROUND);
+        getWindow().setStatusBarColor(Color.rgb(12, 35, 44));
+        getWindow().setNavigationBarColor(Color.rgb(13, 16, 29));
         getWindow().setStatusBarContrastEnforced(false);
         getWindow().setNavigationBarContrastEnforced(false);
         SharedPreferences saved = getPreferences(MODE_PRIVATE);
@@ -402,16 +413,24 @@ public final class MainActivity extends Activity {
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(BACKGROUND);
+        root.setPadding(dp(10), dp(8), dp(10), dp(6));
+        root.setBackground(verticalGradient(
+                Color.rgb(10, 48, 47),
+                Color.rgb(15, 29, 48),
+                Color.rgb(37, 19, 53)
+        ));
         addHeader(root);
 
         LinearLayout tabBar = new LinearLayout(this);
         tabBar.setOrientation(LinearLayout.HORIZONTAL);
         tabBar.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams tabBarParams = matchWrap();
-        tabBarParams.topMargin = dp(8);
-        tabBarParams.bottomMargin = dp(8);
-        root.addView(tabBar, tabBarParams);
+        tabBarParams.topMargin = dp(6);
+        tabBarParams.bottomMargin = dp(5);
+        tabBar.setPadding(dp(4), dp(4), dp(4), dp(4));
+        tabBar.setBackground(rounded(
+                Color.argb(232, 15, 25, 39), dp(22), Color.rgb(42, 57, 76)
+        ));
 
         pageHost = new FrameLayout(this);
         root.addView(pageHost, new LinearLayout.LayoutParams(
@@ -426,13 +445,14 @@ public final class MainActivity extends Activity {
 
         for (int i = 0; i < TAB_LABELS.length; i++) {
             final int tabIndex = i;
-            TextView tab = text(TAB_LABELS[i], 10, MUTED, true);
+            TextView tab = text(TAB_ICONS[i] + "\n" + TAB_LABELS[i], 10, MUTED, true);
             tab.setGravity(Gravity.CENTER);
-            tab.setPadding(dp(2), dp(10), dp(2), dp(10));
+            tab.setLineSpacing(0, 0.9f);
+            tab.setPadding(dp(1), dp(4), dp(1), dp(4));
             tab.setBackground(rounded(Color.TRANSPARENT, dp(14), Color.TRANSPARENT));
             tab.setOnClickListener(view -> selectTab(tabIndex));
             tabBar.addView(tab, new LinearLayout.LayoutParams(
-                    0, dp(36), 1f
+                    0, dp(50), 1f
             ));
             tabButtons.add(tab);
         }
@@ -442,12 +462,12 @@ public final class MainActivity extends Activity {
         selectTab(getIntent().getIntExtra("open_tab", restoredTab));
 
         LinearLayout content = homeContent;
-        TextView heading = text("Your phone on desktop", 25, TEXT, true);
-        heading.setPadding(0, dp(22), 0, dp(6));
+        TextView heading = text("Control your PC", 24, TEXT, true);
+        heading.setPadding(0, dp(16), 0, dp(4));
         content.addView(heading, matchWrap());
-        TextView intro = text("Phone, PC, and camera controls.", 14, MUTED, false);
+        TextView intro = text("Connect once. Control the essentials from your phone.", 13, MUTED, false);
         intro.setLineSpacing(dp(3), 1f);
-        intro.setPadding(0, 0, 0, dp(18));
+        intro.setPadding(0, 0, 0, dp(12));
         content.addView(intro, matchWrap());
 
         LinearLayout connectionCard = addCard(content, "01  ·  CONNECT",
@@ -771,13 +791,15 @@ public final class MainActivity extends Activity {
         mapPrivacyNote.setPadding(0, dp(4), 0, 0);
         pcLocationCard.addView(mapPrivacyNote, matchWrap());
         LinearLayout powerCard = addCard(powerContent, "PC POWER & ACCOUNT",
-                "Lock, wake, or request a one-time phone unlock.");
+                "Lock, wake, unlock, change your Linux password, or power off the PC.");
         TextView powerSetupNote = text(
                 "",
                 12, MUTED, false
         );
         powerSetupNote.setPadding(0, 0, 0, dp(5));
         powerCard.addView(powerSetupNote, matchWrap());
+        LinearLayout powerOffRow = addActionRow(powerCard);
+        addPcPowerButton(powerOffRow, "⏻  Power off PC", "poweroff", true);
         pcUnlockPasswordInput = addField(
                 powerCard,
                 "Linux password",
@@ -793,7 +815,9 @@ public final class MainActivity extends Activity {
                 new android.text.InputFilter.LengthFilter(256)
         });
         pcUnlockButton = makeButton("Unlock PC once", CARD, ACCENT);
-        powerCard.addView(pcUnlockButton, matchWrap());
+        LinearLayout.LayoutParams unlockButtonParams = matchWrap();
+        unlockButtonParams.topMargin = dp(8);
+        powerCard.addView(pcUnlockButton, unlockButtonParams);
         pcUnlockButton.setOnClickListener(view -> confirmPcUnlock());
         TextView passwordChangeNote = text(
                 "",
@@ -808,12 +832,13 @@ public final class MainActivity extends Activity {
         addPcPowerButton(powerRowOne, "Lock PC", "lock", true);
         addPcPowerButton(powerRowOne, "Sleep", "suspend", true);
         LinearLayout powerRowTwo = addActionRow(powerCard);
+        addPcPowerButton(powerRowTwo, "Hibernate", "hibernate", true);
         addPcPowerButton(powerRowTwo, "Reboot", "reboot", true);
         pcPowerStatus = text("Connect the PC screen first.", 12, MUTED, false);
         pcPowerStatus.setPadding(0, dp(9), 0, 0);
         powerCard.addView(pcPowerStatus, matchWrap());
         LinearLayout wakeRow = addActionRow(powerCard);
-        addPcPowerButton(wakeRow, "Wake / show sign-in", "wake", false);
+        addPcPowerButton(wakeRow, "Wake PC", "wake", false);
         LinearLayout phoneFilesCard = addCard(filesContent, "PHONE FILE ACCESS",
                 "");
         phoneFilesButton = makeButton("Choose Folder", CARD, TEXT);
@@ -827,26 +852,45 @@ public final class MainActivity extends Activity {
         phoneFilesCard.addView(phoneFilesStatus, matchWrap());
         LinearLayout appCard = addCard(appsContent, "PC APPS & WINDOWS",
                 "Open installed apps or close an open window.");
+        LinearLayout appModeRow = addActionRow(appCard);
+        pcWindowsTabButton = makeButton("Windows", CARD, TEXT);
+        pcInstalledAppsTabButton = makeButton("Installed", CARD, TEXT);
+        appModeRow.addView(pcWindowsTabButton, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+        ));
+        LinearLayout.LayoutParams installedTabParams = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+        );
+        installedTabParams.leftMargin = dp(8);
+        appModeRow.addView(pcInstalledAppsTabButton, installedTabParams);
+        pcWindowsTabButton.setOnClickListener(view -> selectPcAppsMode(false));
+        pcInstalledAppsTabButton.setOnClickListener(view -> selectPcAppsMode(true));
+        pcWindowsSection = new LinearLayout(this);
+        pcWindowsSection.setOrientation(LinearLayout.VERTICAL);
+        appCard.addView(pcWindowsSection, matchWrap());
+        pcInstalledAppsSection = new LinearLayout(this);
+        pcInstalledAppsSection.setOrientation(LinearLayout.VERTICAL);
+        appCard.addView(pcInstalledAppsSection, matchWrap());
         TextView openWindowsHeading = text("OPEN WINDOWS", 11, ACCENT, true);
         openWindowsHeading.setPadding(0, dp(4), 0, dp(5));
-        appCard.addView(openWindowsHeading, matchWrap());
+        pcWindowsSection.addView(openWindowsHeading, matchWrap());
         pcWindowsRefreshButton = makeButton("Refresh open windows", CARD, TEXT);
-        appCard.addView(pcWindowsRefreshButton, matchWrap());
+        pcWindowsSection.addView(pcWindowsRefreshButton, matchWrap());
         pcWindowsRefreshButton.setOnClickListener(view -> refreshPcWindows());
         pcWindowsStatus = text("Connect to the PC to view open windows.", 12, MUTED, false);
         pcWindowsStatus.setPadding(0, dp(6), 0, dp(4));
-        appCard.addView(pcWindowsStatus, matchWrap());
+        pcWindowsSection.addView(pcWindowsStatus, matchWrap());
         pcWindowsList = new LinearLayout(this);
         pcWindowsList.setOrientation(LinearLayout.VERTICAL);
-        appCard.addView(pcWindowsList, matchWrap());
+        pcWindowsSection.addView(pcWindowsList, matchWrap());
         TextView installedAppsHeading = text("INSTALLED APPS", 11, ACCENT, true);
         installedAppsHeading.setPadding(0, dp(8), 0, dp(5));
-        appCard.addView(installedAppsHeading, matchWrap());
+        pcInstalledAppsSection.addView(installedAppsHeading, matchWrap());
         pcAppsRefreshButton = makeButton("Load installed apps", CARD, TEXT);
-        appCard.addView(pcAppsRefreshButton, matchWrap());
+        pcInstalledAppsSection.addView(pcAppsRefreshButton, matchWrap());
         pcAppsRefreshButton.setOnClickListener(view -> refreshPcApps());
         pcAppsSearchInput = addField(
-                appCard, "Search Linux apps", "",
+                pcInstalledAppsSection, "Search Linux apps", "",
                 android.text.InputType.TYPE_CLASS_TEXT
         );
         pcAppsSearchInput.addTextChangedListener(new android.text.TextWatcher() {
@@ -862,30 +906,31 @@ public final class MainActivity extends Activity {
             public void afterTextChanged(android.text.Editable value) {}
         });
         pcAppsHiddenToggle = makeButton("Show hidden apps", CARD, TEXT);
-        appCard.addView(pcAppsHiddenToggle, matchWrap());
+        pcInstalledAppsSection.addView(pcAppsHiddenToggle, matchWrap());
         pcAppsHiddenToggle.setOnClickListener(view -> {
             showHiddenPcApps = !showHiddenPcApps;
             renderPcApps();
         });
         pcAppsStatus = text("Connect the live PC screen to continue.", 12, MUTED, false);
         pcAppsStatus.setPadding(0, dp(8), 0, dp(5));
-        appCard.addView(pcAppsStatus, matchWrap());
+        pcInstalledAppsSection.addView(pcAppsStatus, matchWrap());
         pcAppsList = new LinearLayout(this);
         pcAppsList.setOrientation(LinearLayout.VERTICAL);
-        appCard.addView(pcAppsList, matchWrap());
+        pcInstalledAppsSection.addView(pcAppsList, matchWrap());
         TextView diagnosticsHeading = text("PC DIAGNOSTICS", 11, ACCENT, true);
         diagnosticsHeading.setPadding(0, dp(9), 0, dp(5));
-        appCard.addView(diagnosticsHeading, matchWrap());
-        LinearLayout diagnosticsRowOne = addActionRow(appCard);
+        pcInstalledAppsSection.addView(diagnosticsHeading, matchWrap());
+        LinearLayout diagnosticsRowOne = addActionRow(pcInstalledAppsSection);
         addPcDiagnosticButton(diagnosticsRowOne, "System info", "system_info");
         addPcDiagnosticButton(diagnosticsRowOne, "Disk space", "disk_space");
-        LinearLayout diagnosticsRowTwo = addActionRow(appCard);
+        LinearLayout diagnosticsRowTwo = addActionRow(pcInstalledAppsSection);
         addPcDiagnosticButton(diagnosticsRowTwo, "Network status", "network_status");
-        addPcDiagnosticButton(diagnosticsRowTwo, "CAM_REC status", "camrec_status");
+        addPcDiagnosticButton(diagnosticsRowTwo, "AL-LINK status", "camrec_status");
         pcDiagnosticsStatus = text("", 12, MUTED, false);
         pcDiagnosticsStatus.setTextIsSelectable(true);
         pcDiagnosticsStatus.setPadding(0, dp(7), 0, dp(3));
-        appCard.addView(pcDiagnosticsStatus, matchWrap());
+        pcInstalledAppsSection.addView(pcDiagnosticsStatus, matchWrap());
+        selectPcAppsMode(false);
         LinearLayout androidToolsCard = addCard(appsContent, "ANDROID DEVICE TOOLS",
                 "Install apps, manage launchers, share files, and inspect this phone.");
         Button openAndroidTools = makeButton("Open Android device tools", CARD, ACCENT);
@@ -903,10 +948,12 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams refreshParams = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
         );
-        refreshParams.leftMargin = dp(6);
+        refreshParams.leftMargin = dp(8);
         pcFilesActions.addView(pcFilesRefreshButton, refreshParams);
         pcFilesUploadButton = makeButton("Send from phone", ACCENT, Color.rgb(7, 29, 32));
-        pcFilesCard.addView(pcFilesUploadButton, matchWrap());
+        LinearLayout.LayoutParams uploadButtonParams = matchWrap();
+        uploadButtonParams.topMargin = dp(8);
+        pcFilesCard.addView(pcFilesUploadButton, uploadButtonParams);
         pcFilesUploadButton.setOnClickListener(view -> choosePhoneFilesForUpload());
         pcFilesPath = text("PC home folder", 12, MUTED, false);
         pcFilesPath.setPadding(0, dp(6), 0, dp(4));
@@ -919,42 +966,50 @@ public final class MainActivity extends Activity {
         pcFilesCard.addView(pcFilesList, matchWrap());
         pcFilesRefreshButton.setOnClickListener(view -> loadPcFiles(false));
         pcFilesUpButton.setOnClickListener(view -> navigatePcFilesUp());
-        addCard(homeContent, "",
-                "");
-
         LinearLayout statusCard = new LinearLayout(this);
         statusCard.setGravity(Gravity.CENTER_VERTICAL);
-        statusCard.setPadding(dp(8), dp(6), dp(8), dp(6));
+        statusCard.setPadding(dp(11), dp(8), dp(11), dp(8));
+        statusCard.setBackground(rounded(
+                Color.argb(205, 31, 39, 57), dp(14), Color.rgb(55, 66, 87)
+        ));
         LinearLayout.LayoutParams statusParams = matchWrap();
-        statusParams.leftMargin = dp(8);
-        statusParams.rightMargin = dp(8);
+        statusParams.leftMargin = dp(2);
+        statusParams.rightMargin = dp(2);
         statusParams.topMargin = dp(3);
-        statusParams.bottomMargin = dp(3);
+        statusParams.bottomMargin = dp(5);
         root.addView(statusCard, statusParams);
         statusIndicator = text("●", 13, MUTED, true);
         statusCard.addView(statusIndicator, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ));
-        status = text("Ready. This phone can remember your PC.", 13, MUTED, false);
+        status = text("Ready. This phone can remember your PC.", 11, MUTED, false);
         status.setPadding(dp(10), 0, 0, 0);
         statusCard.addView(status, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
         ));
+        TextView footerBrand = text("@al-bert", 9, Color.rgb(181, 198, 208), true);
+        footerBrand.setPadding(dp(6), dp(3), dp(6), dp(3));
+        footerBrand.setBackground(rounded(
+                Color.argb(226, 31, 39, 57), dp(9), Color.rgb(73, 91, 112)
+        ));
+        statusCard.addView(footerBrand, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
 
-        Button setupGuide = makeButton("Setup & privacy guide", Color.TRANSPARENT, ACCENT);
+        Button setupGuide = makeButton("Setup guide", Color.TRANSPARENT, ACCENT);
         setupGuide.setOnClickListener(view -> showSetupGuide());
         LinearLayout.LayoutParams guideParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         );
-        guideParams.topMargin = dp(8);
+        guideParams.topMargin = dp(7);
         homeContent.addView(setupGuide, guideParams);
+        root.addView(tabBar, tabBarParams);
 
         FrameLayout appFrame = new FrameLayout(this);
         appFrame.addView(root, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
         ));
-        addBrandWatermark(appFrame);
         setContentView(appFrame);
         IntentFilter disconnectFilter =
                 new IntentFilter(PhonePresenceService.ACTION_MANUAL_DISCONNECT);
@@ -992,7 +1047,7 @@ public final class MainActivity extends Activity {
         header.setGravity(Gravity.CENTER_VERTICAL);
         parent.addView(header, matchWrap());
 
-        TextView mark = text("CR", 15, Color.rgb(7, 29, 32), true);
+        TextView mark = text("AL", 15, Color.rgb(7, 29, 32), true);
         mark.setGravity(Gravity.CENTER);
         mark.setBackground(rounded(ACCENT, dp(13), Color.TRANSPARENT));
         header.addView(mark, new LinearLayout.LayoutParams(dp(42), dp(42)));
@@ -1003,8 +1058,17 @@ public final class MainActivity extends Activity {
         header.addView(brand, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
         ));
-        brand.addView(text("CAM_REC", 15, TEXT, true), matchWrap());
-        brand.addView(text("DIRECT MIRROR", 10, MUTED, true), matchWrap());
+        brand.addView(text("AL-LINK", 15, TEXT, true), matchWrap());
+        brand.addView(text("DIRECT MIRROR", 9, MUTED, true), matchWrap());
+        connectionBadge = text("●  Connected", 9, ACCENT, true);
+        connectionBadge.setGravity(Gravity.CENTER);
+        connectionBadge.setPadding(dp(9), dp(6), dp(9), dp(6));
+        connectionBadge.setBackground(rounded(
+                Color.argb(74, 62, 218, 196), dp(16), Color.argb(130, 62, 218, 196)
+        ));
+        header.addView(connectionBadge, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
 
     }
 
@@ -1015,7 +1079,7 @@ public final class MainActivity extends Activity {
         scroll.setVisibility(View.GONE);
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(10), dp(4), dp(10), dp(12));
+        content.setPadding(dp(2), dp(4), dp(2), dp(12));
         scroll.addView(content, new ScrollView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ));
@@ -1036,11 +1100,10 @@ public final class MainActivity extends Activity {
             tabPages.get(i).setVisibility(i == index ? View.VISIBLE : View.GONE);
             TextView tab = tabButtons.get(i);
             boolean selected = i == index;
-            tab.setTextColor(selected ? ACCENT : MUTED);
-            tab.setBackground(rounded(
-                    selected ? Color.rgb(27, 48, 53) : Color.TRANSPARENT,
-                    dp(14), selected ? ACCENT : Color.TRANSPARENT
-            ));
+            tab.setTextColor(selected ? Color.rgb(8, 36, 44) : MUTED);
+            tab.setBackground(selected
+                    ? horizontalGradient(ACCENT, BLUE, dp(15))
+                    : rounded(Color.TRANSPARENT, dp(15), Color.TRANSPARENT));
             tab.setSelected(selected);
         }
         if (index == 4 && !currentPcSessionPin().isEmpty()) {
@@ -1052,6 +1115,23 @@ public final class MainActivity extends Activity {
                 refreshPcWindows();
             }
         }
+    }
+
+    private void selectPcAppsMode(boolean showInstalledApps) {
+        if (pcWindowsSection == null || pcInstalledAppsSection == null) {
+            return;
+        }
+        pcWindowsSection.setVisibility(showInstalledApps ? View.GONE : View.VISIBLE);
+        pcInstalledAppsSection.setVisibility(showInstalledApps ? View.VISIBLE : View.GONE);
+        pcWindowsTabButton.setTextColor(showInstalledApps ? MUTED : Color.rgb(8, 36, 44));
+        pcWindowsTabButton.setBackground(showInstalledApps
+                ? rounded(Color.TRANSPARENT, dp(12), Color.TRANSPARENT)
+                : horizontalGradient(ACCENT, BLUE, dp(12)));
+        pcInstalledAppsTabButton.setTextColor(showInstalledApps
+                ? Color.rgb(8, 36, 44) : MUTED);
+        pcInstalledAppsTabButton.setBackground(showInstalledApps
+                ? horizontalGradient(ACCENT, BLUE, dp(12))
+                : rounded(Color.TRANSPARENT, dp(12), Color.TRANSPARENT));
     }
 
     @Override
@@ -1066,17 +1146,28 @@ public final class MainActivity extends Activity {
     private LinearLayout addCard(LinearLayout parent, String title, String description) {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(4), dp(5), dp(4), dp(5));
+        card.setPadding(dp(13), dp(12), dp(13), dp(12));
+        card.setBackground(verticalGradient(
+                Color.argb(227, 33, 54, 72),
+                Color.argb(229, 39, 31, 59),
+                dp(18),
+                Color.argb(130, 91, 119, 147)
+        ));
         LinearLayout.LayoutParams cardParams = matchWrap();
-        cardParams.bottomMargin = dp(7);
+        cardParams.bottomMargin = dp(9);
         parent.addView(card, cardParams);
 
-        TextView heading = text(title, 11, ACCENT, true);
-        card.addView(heading, matchWrap());
-        TextView supporting = text(description, 13, MUTED, false);
-        supporting.setLineSpacing(dp(2), 1f);
-        supporting.setPadding(0, dp(4), 0, dp(4));
-        card.addView(supporting, matchWrap());
+        if (!title.isEmpty()) {
+            TextView heading = text(title, 10, ACCENT, true);
+            heading.setLetterSpacing(0.12f);
+            card.addView(heading, matchWrap());
+        }
+        if (!description.isEmpty()) {
+            TextView supporting = text(description, 12, MUTED, false);
+            supporting.setLineSpacing(dp(2), 1f);
+            supporting.setPadding(0, dp(4), 0, dp(5));
+            card.addView(supporting, matchWrap());
+        }
         return card;
     }
 
@@ -1096,7 +1187,7 @@ public final class MainActivity extends Activity {
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
         );
         if (row.getChildCount() > 0) {
-            params.leftMargin = dp(6);
+            params.leftMargin = dp(8);
         }
         row.addView(button, params);
         recorderControlButtons.add(button);
@@ -1401,7 +1492,12 @@ public final class MainActivity extends Activity {
         LinearLayout chrome = new LinearLayout(this);
         chrome.setOrientation(LinearLayout.VERTICAL);
         chrome.setPadding(dp(6), dp(3), dp(6), dp(3));
-        chrome.setBackgroundColor(Color.argb(220, 11, 17, 24));
+        chrome.setBackground(verticalGradient(
+                Color.argb(242, 16, 43, 53),
+                Color.argb(244, 22, 21, 39),
+                dp(14),
+                Color.rgb(62, 85, 109)
+        ));
         LinearLayout toolbar = new LinearLayout(this);
         toolbar.setGravity(Gravity.CENTER_VERTICAL);
         TextView title = text(
@@ -1635,7 +1731,7 @@ public final class MainActivity extends Activity {
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
         );
         if (row.getChildCount() > 0) {
-            params.leftMargin = dp(6);
+            params.leftMargin = dp(8);
         }
         row.addView(button, params);
         button.setOnClickListener(view -> {
@@ -1651,11 +1747,15 @@ public final class MainActivity extends Activity {
             if (confirm) {
                 new android.app.AlertDialog.Builder(this)
                         .setTitle(label + "?")
-                        .setMessage(action.equals("lock")
-                                ? "Lock the PC. Unlock with your Linux password."
-                                : "This will " + (action.equals("suspend")
-                                        ? "Sleep the PC."
-                                        : "Restart the PC."))
+                        .setMessage(switch (action) {
+                            case "lock" -> "Lock the PC. Unlock with your Linux password.";
+                            case "suspend" -> "Put the PC to sleep.";
+                            case "hibernate" ->
+                                    "Hibernate the PC. Wake support depends on its firmware.";
+                            case "poweroff" ->
+                                    "Shut down the PC now. Unsaved work may be lost.";
+                            default -> "Restart the PC.";
+                        })
                         .setNegativeButton("Cancel", null)
                         .setPositiveButton("Continue",
                                 (dialog, which) -> sendPcAction(action))
@@ -1676,7 +1776,7 @@ public final class MainActivity extends Activity {
                 .setTitle("Unlock the PC once?")
                 .setMessage(
                         "The password will be sent over the pinned encrypted connection only "
-                                + "when Linux confirms the PC is locked. Linux checks it; CAM_REC "
+                                + "when Linux confirms the PC is locked. Linux checks it; AL-LINK "
                                 + "does not save it. Five failed attempts pause phone unlock "
                                 + "for five minutes."
                 )
@@ -1695,7 +1795,7 @@ public final class MainActivity extends Activity {
         }
         new android.app.AlertDialog.Builder(this)
                 .setTitle("Change Linux password")
-                .setMessage("CAM_REC will ask for your current password, then your new "
+                .setMessage("AL-LINK will ask for your current password, then your new "
                         + "password, and then ask you to confirm it, like passwd.")
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Continue", (dialog, which) -> {
@@ -1743,10 +1843,18 @@ public final class MainActivity extends Activity {
                 new android.text.InputFilter.LengthFilter(256)
         });
         input.setPadding(dp(18), dp(10), dp(18), dp(10));
+        LinearLayout inputRow = new LinearLayout(this);
+        inputRow.setOrientation(LinearLayout.HORIZONTAL);
+        inputRow.addView(input, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+        ));
+        inputRow.addView(createPasswordVisibilityButton(input), new LinearLayout.LayoutParams(
+                dp(48), ViewGroup.LayoutParams.MATCH_PARENT
+        ));
         android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(this)
                 .setTitle(title)
                 .setMessage(prompt)
-                .setView(input)
+                .setView(inputRow)
                 .setNegativeButton("Cancel", (ignored, which) -> {
                     input.getText().clear();
                     onCancel.run();
@@ -1898,9 +2006,23 @@ public final class MainActivity extends Activity {
                 String result = null;
                 Exception failure = null;
                 try {
+                    if ("suspend".equals(action) || "hibernate".equals(action)) {
+                        cachePcWakeInfo(host, fingerprint, pin);
+                    }
                     result = PcRemoteClient.sendAction(host, fingerprint, pin, request);
                 } catch (Exception error) {
-                    failure = error;
+                    if ("wake".equals(action) && PcRemoteClient.isRetryable(error)) {
+                        try {
+                            sendCachedPcWakePacket(host, fingerprint);
+                            result = "Wake-on-LAN packet sent. The phone must be on the "
+                                    + "same Wi-Fi network; allow a few seconds for the PC "
+                                    + "to wake.";
+                        } catch (Exception wakeError) {
+                            failure = wakeError;
+                        }
+                    } else {
+                        failure = error;
+                    }
                 }
                 String message = result;
                 Exception error = failure;
@@ -1925,6 +2047,43 @@ public final class MainActivity extends Activity {
             pcPowerStatus.setText("PC control is unavailable because the app is closing.");
             pcPowerStatus.setTextColor(WARNING);
         }
+    }
+
+    private void cachePcWakeInfo(String host, String fingerprint, String pin)
+            throws Exception {
+        JSONObject wakeInfo = PcRemoteClient.getWakeInfo(host, fingerprint, pin);
+        String mac = wakeInfo.optString("mac", "");
+        String broadcast = wakeInfo.optString("broadcast", "");
+        if (mac.isEmpty() || broadcast.isEmpty()) {
+            throw new java.io.IOException(
+                    "The PC did not provide Wi-Fi wake information. Keep the PC awake "
+                            + "and check its Wi-Fi connection."
+            );
+        }
+        getPreferences(MODE_PRIVATE).edit()
+                .putString("wake_pc_host", host)
+                .putString("wake_pc_fingerprint",
+                        PcRemoteClient.normalizeFingerprint(fingerprint))
+                .putString("wake_pc_mac", mac)
+                .putString("wake_pc_broadcast", broadcast)
+                .apply();
+    }
+
+    private void sendCachedPcWakePacket(String host, String fingerprint) throws Exception {
+        SharedPreferences saved = getPreferences(MODE_PRIVATE);
+        String savedHost = saved.getString("wake_pc_host", "");
+        String savedFingerprint = saved.getString("wake_pc_fingerprint", "");
+        if (!host.equals(savedHost)
+                || !PcRemoteClient.normalizeFingerprint(fingerprint).equals(savedFingerprint)) {
+            throw new java.io.IOException(
+                    "No saved wake information for this PC. Connect while it is awake, "
+                            + "then use Sleep or Hibernate from AL-LINK first."
+            );
+        }
+        PcRemoteClient.sendWakePacket(
+                saved.getString("wake_pc_mac", ""),
+                saved.getString("wake_pc_broadcast", "")
+        );
     }
 
     private void showPcScreenError(String message) {
@@ -2061,7 +2220,7 @@ public final class MainActivity extends Activity {
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
         );
         if (row.getChildCount() > 0) {
-            params.leftMargin = dp(6);
+            params.leftMargin = dp(8);
         }
         row.addView(button, params);
         button.setOnClickListener(view -> runPcDiagnostic(action, button));
@@ -2076,7 +2235,7 @@ public final class MainActivity extends Activity {
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
         );
         if (row.getChildCount() > 0) {
-            params.leftMargin = dp(6);
+            params.leftMargin = dp(8);
         }
         row.addView(button, params);
         button.setOnClickListener(view -> adjustPcMedia(action, button));
@@ -2273,7 +2432,10 @@ public final class MainActivity extends Activity {
         long size = entry.optLong("size");
         LinearLayout row = new LinearLayout(this);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(0, dp(3), 0, dp(3));
+        row.setPadding(dp(8), dp(5), dp(6), dp(5));
+        row.setBackground(rounded(
+                Color.argb(124, 17, 29, 43), dp(12), Color.argb(105, 76, 96, 119)
+        ));
         TextView label = text(name, 13, TEXT, false);
         label.setSingleLine(true);
         label.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
@@ -2762,7 +2924,7 @@ public final class MainActivity extends Activity {
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
         );
         if (row.getChildCount() > 0) {
-            params.leftMargin = dp(4);
+            params.leftMargin = dp(8);
         }
         row.addView(button, params);
         pcLocationMapTypeButtons.add(button);
@@ -2965,7 +3127,10 @@ public final class MainActivity extends Activity {
     private void addPcWindowRow(String title, String windowId) {
         LinearLayout row = new LinearLayout(this);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(0, dp(3), 0, dp(3));
+        row.setPadding(dp(8), dp(5), dp(6), dp(5));
+        row.setBackground(rounded(
+                Color.argb(124, 17, 29, 43), dp(12), Color.argb(105, 76, 96, 119)
+        ));
         TextView windowTitle = text(title, 13, TEXT, false);
         windowTitle.setSingleLine(true);
         windowTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -3032,7 +3197,10 @@ public final class MainActivity extends Activity {
     private void addPcAppRow(String name, String appId, boolean hidden) {
         LinearLayout row = new LinearLayout(this);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(0, dp(4), 0, dp(4));
+        row.setPadding(dp(8), dp(5), dp(6), dp(5));
+        row.setBackground(rounded(
+                Color.argb(124, 17, 29, 43), dp(12), Color.argb(105, 76, 96, 119)
+        ));
         TextView appName = text(name, 13, TEXT, false);
         appName.setSingleLine(true);
         appName.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -3049,7 +3217,7 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams visibilityParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, dp(42)
         );
-        visibilityParams.leftMargin = dp(5);
+        visibilityParams.leftMargin = dp(8);
         row.addView(visibility, visibilityParams);
         pcAppsList.addView(row, matchWrap());
         launch.setOnClickListener(view -> launchPcApp(appId, launch));
@@ -3135,15 +3303,70 @@ public final class MainActivity extends Activity {
         field.setHint(label);
         field.setTextColor(TEXT);
         field.setHintTextColor(Color.rgb(109, 130, 140));
-        field.setTextSize(15);
+        field.setTextSize(14);
         field.setInputType(inputType);
         field.setPadding(dp(13), dp(11), dp(13), dp(11));
-        field.setBackground(rounded(FIELD, dp(12), Color.rgb(43, 62, 73)));
-        field.setSelectAllOnFocus(false);
-        fieldGroup.addView(field, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(50)
+        field.setBackground(verticalGradient(
+                Color.argb(236, 13, 26, 40),
+                Color.argb(242, 16, 23, 38),
+                dp(12),
+                Color.rgb(50, 70, 91)
         ));
+        field.setSelectAllOnFocus(false);
+        if (isPasswordInputType(inputType)) {
+            LinearLayout inputRow = new LinearLayout(this);
+            inputRow.setOrientation(LinearLayout.HORIZONTAL);
+            fieldGroup.addView(inputRow, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(46)
+            ));
+            inputRow.addView(field, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.MATCH_PARENT, 1f
+            ));
+            inputRow.addView(createPasswordVisibilityButton(field),
+                    new LinearLayout.LayoutParams(dp(46), ViewGroup.LayoutParams.MATCH_PARENT));
+        } else {
+            fieldGroup.addView(field, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(46)
+            ));
+        }
         return field;
+    }
+
+    private static boolean isPasswordInputType(int inputType) {
+        return (inputType & android.text.InputType.TYPE_MASK_VARIATION)
+                == android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD;
+    }
+
+    private ImageButton createPasswordVisibilityButton(EditText field) {
+        ImageButton toggle = new ImageButton(this);
+        toggle.setImageResource(R.drawable.ic_visibility_off);
+        toggle.setColorFilter(MUTED);
+        toggle.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        toggle.setPadding(dp(10), dp(10), dp(10), dp(10));
+        toggle.setBackground(rounded(Color.TRANSPARENT, dp(10), Color.TRANSPARENT));
+        toggle.setContentDescription("Show password");
+        toggle.setOnClickListener(view -> {
+            int currentType = field.getInputType();
+            boolean showPassword = isPasswordInputType(currentType);
+            int selectionStart = field.getSelectionStart();
+            int selectionEnd = field.getSelectionEnd();
+            int variation = showPassword
+                    ? android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                    : android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD;
+            field.setInputType(
+                    (currentType & ~android.text.InputType.TYPE_MASK_VARIATION) | variation
+            );
+            int length = field.length();
+            field.setSelection(
+                    Math.min(Math.max(selectionStart, 0), length),
+                    Math.min(Math.max(selectionEnd, 0), length)
+            );
+            toggle.setImageResource(showPassword
+                    ? R.drawable.ic_visibility : R.drawable.ic_visibility_off);
+            toggle.setContentDescription(showPassword ? "Hide password" : "Show password");
+            toggle.setColorFilter(showPassword ? ACCENT : MUTED);
+        });
+        return toggle;
     }
 
     @Override
@@ -3322,6 +3545,17 @@ public final class MainActivity extends Activity {
     private void refreshPresenceState() {
         boolean connected = PhonePresenceService.isConnected();
         String message = PhonePresenceService.getStatus();
+        if (connectionBadge != null) {
+            connectionBadge.setText(connected ? "●  Connected" : "○  Offline");
+            connectionBadge.setTextColor(connected ? ACCENT : MUTED);
+            connectionBadge.setBackground(rounded(
+                    connected ? Color.argb(74, 62, 218, 196)
+                            : Color.argb(55, 151, 174, 190),
+                    dp(16),
+                    connected ? Color.argb(130, 62, 218, 196)
+                            : Color.argb(100, 151, 174, 190)
+            ));
+        }
         presenceStatus.setText(message);
         presenceStatus.setTextColor(connected ? ACCENT : MUTED);
         connectButton.setEnabled(!PhonePresenceService.isRunning()
@@ -3419,7 +3653,7 @@ public final class MainActivity extends Activity {
         new android.app.AlertDialog.Builder(this)
                 .setTitle("Quick setup")
                 .setMessage(
-                        "1. Start CAM_REC on your PC. Enter its address and PIN, then connect.\n\n"
+                        "1. Start AL-LINK on your PC. Enter its address and PIN, then connect.\n\n"
                         + "2. The phone remembers this PC securely and reconnects until you tap "
                         + "Disconnect.\n\n"
                         + "3. Approve screen sharing when asked. Enable Accessibility controls "
@@ -3751,9 +3985,11 @@ public final class MainActivity extends Activity {
     }
 
     private void addBrandWatermark(FrameLayout container) {
-        TextView watermark = text("@al-bert", 9, MUTED, true);
+        TextView watermark = text("@al-bert", 9, Color.rgb(181, 198, 208), true);
         watermark.setPadding(dp(6), dp(3), dp(6), dp(3));
-        watermark.setBackground(rounded(CARD, dp(9), Color.rgb(45, 65, 77)));
+        watermark.setBackground(rounded(
+                Color.argb(226, 31, 39, 57), dp(9), Color.rgb(73, 91, 112)
+        ));
         watermark.setAlpha(0.86f);
         FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -3772,10 +4008,32 @@ public final class MainActivity extends Activity {
         button.setTextSize(14);
         button.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         button.setGravity(Gravity.CENTER);
-        button.setPadding(dp(13), dp(9), dp(13), dp(9));
-        button.setMinHeight(dp(48));
-        button.setBackground(rounded(background, dp(13),
-                background == Color.TRANSPARENT ? ACCENT : Color.rgb(45, 65, 77)));
+        button.setPadding(dp(13), dp(8), dp(13), dp(8));
+        button.setMinHeight(dp(44));
+        button.setElevation(dp(2));
+        if ("Power off".equalsIgnoreCase(label)
+                || label.toLowerCase(Locale.ROOT).contains("power off")
+                || "Stop".equalsIgnoreCase(label)) {
+            button.setBackground(horizontalGradient(
+                    Color.rgb(255, 88, 125), Color.rgb(211, 38, 91), dp(13)
+            ));
+            button.setTextColor(Color.WHITE);
+        } else if ("Reboot".equalsIgnoreCase(label)) {
+            button.setBackground(horizontalGradient(
+                    Color.rgb(231, 153, 85), Color.rgb(190, 93, 82), dp(13)
+            ));
+        } else if (background == ACCENT) {
+            button.setBackground(horizontalGradient(ACCENT, BLUE, dp(13)));
+        } else if (background == Color.TRANSPARENT) {
+            button.setBackground(rounded(Color.TRANSPARENT, dp(13), ACCENT));
+        } else {
+            button.setBackground(verticalGradient(
+                    Color.argb(232, 55, 62, 82),
+                    Color.argb(238, 35, 38, 58),
+                    dp(13),
+                    BORDER
+            ));
+        }
         return button;
     }
 
@@ -3797,6 +4055,38 @@ public final class MainActivity extends Activity {
         if (stroke != Color.TRANSPARENT) {
             shape.setStroke(dp(1), stroke);
         }
+        return shape;
+    }
+
+    private GradientDrawable verticalGradient(int top, int middle, int bottom) {
+        GradientDrawable shape = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{top, middle, bottom}
+        );
+        shape.setCornerRadius(dp(18));
+        return shape;
+    }
+
+    private GradientDrawable verticalGradient(
+            int top, int bottom, int radius, int stroke
+    ) {
+        GradientDrawable shape = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{top, bottom}
+        );
+        shape.setCornerRadius(radius);
+        if (stroke != Color.TRANSPARENT) {
+            shape.setStroke(dp(1), stroke);
+        }
+        return shape;
+    }
+
+    private GradientDrawable horizontalGradient(int start, int end, int radius) {
+        GradientDrawable shape = new GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                new int[]{start, end}
+        );
+        shape.setCornerRadius(radius);
         return shape;
     }
 

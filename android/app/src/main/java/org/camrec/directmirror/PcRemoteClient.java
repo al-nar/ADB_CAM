@@ -17,6 +17,9 @@ import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.net.URL;
 import java.net.ConnectException;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
+import java.net.InetAddress;
 import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
 import java.net.URLEncoder;
@@ -120,6 +123,88 @@ final class PcRemoteClient {
                 .optString("message", "PC action completed.");
     }
 
+    static JSONObject getWakeInfo(String host, String fingerprint, String pin)
+            throws Exception {
+        HttpsURLConnection connection = open(host, fingerprint, pin, "/v1/wake-info");
+        connection.setRequestMethod("GET");
+        connection.setReadTimeout((int) TimeUnit.SECONDS.toMillis(6));
+        try {
+            int status = connection.getResponseCode();
+            if (status < 200 || status >= 300) {
+                throw new IOException(readError(connection, status));
+            }
+            try (InputStream input = connection.getInputStream();
+                    ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+                byte[] buffer = new byte[1024];
+                int count;
+                while ((count = input.read(buffer)) != -1) {
+                    output.write(buffer, 0, count);
+                }
+                return new JSONObject(output.toString(StandardCharsets.UTF_8));
+            } catch (org.json.JSONException error) {
+                throw new IOException("The PC returned invalid wake information.", error);
+            }
+        } finally {
+            connection.disconnect();
+        }
+    }
+
+    static void sendWakePacket(String macAddress, String broadcastAddress)
+            throws IOException {
+        if (macAddress == null || !macAddress.matches("(?i)([0-9a-f]{2}:){5}[0-9a-f]{2}")) {
+            throw new IllegalArgumentException("The saved PC Wi-Fi MAC address is invalid.");
+        }
+        String[] octets = broadcastAddress == null ? new String[0]
+                : broadcastAddress.split("\\.", -1);
+        if (octets.length != 4) {
+            throw new IllegalArgumentException("The saved local broadcast address is invalid.");
+        }
+        byte[] addressBytes = new byte[4];
+        for (int index = 0; index < octets.length; index++) {
+            try {
+                int octet = Integer.parseInt(octets[index]);
+                if (octet < 0 || octet > 255) {
+                    throw new NumberFormatException();
+                }
+                addressBytes[index] = (byte) octet;
+            } catch (NumberFormatException error) {
+                throw new IllegalArgumentException(
+                        "The saved local broadcast address is invalid.", error
+                );
+            }
+        }
+
+        byte[] mac = new byte[6];
+        String[] macOctets = macAddress.split(":");
+        for (int index = 0; index < mac.length; index++) {
+            mac[index] = (byte) Integer.parseInt(macOctets[index], 16);
+        }
+        byte[] packetBytes = new byte[6 + 16 * mac.length];
+        Arrays.fill(packetBytes, 0, 6, (byte) 0xff);
+        for (int repeat = 0; repeat < 16; repeat++) {
+            System.arraycopy(mac, 0, packetBytes, 6 + repeat * mac.length, mac.length);
+        }
+
+        InetAddress broadcast = InetAddress.getByAddress(addressBytes);
+        try (DatagramSocket socket = new DatagramSocket()) {
+            socket.setBroadcast(true);
+            DatagramPacket packet = new DatagramPacket(
+                    packetBytes, packetBytes.length, broadcast, 9
+            );
+            for (int attempt = 0; attempt < 3; attempt++) {
+                socket.send(packet);
+                if (attempt < 2) {
+                    try {
+                        Thread.sleep(100);
+                    } catch (InterruptedException error) {
+                        Thread.currentThread().interrupt();
+                        throw new IOException("PC wake was interrupted.", error);
+                    }
+                }
+            }
+        }
+    }
+
     static String runDiagnostic(
             String host, String fingerprint, String pin, String action
     ) throws Exception {
@@ -134,7 +219,10 @@ final class PcRemoteClient {
         JSONObject request = new JSONObject();
         try {
             request.put("password", new String(password));
-            return sendJson(host, fingerprint, pin, "/v1/unlock", request)
+            return sendJson(
+                    host, fingerprint, pin, "/v1/unlock", request,
+                    (int) TimeUnit.SECONDS.toMillis(30)
+            )
                     .optString("message", "Unlock request sent to Linux.");
         } finally {
             Arrays.fill(password, '\0');
@@ -504,7 +592,7 @@ final class PcRemoteClient {
             return "PC address could not be found. Check the IP address and network.";
         }
         if (error instanceof ConnectException) {
-            return "Can't reach the PC remote service. Check that CAM_REC is running and "
+            return "Can't reach the PC remote service. Check that AL-LINK is running and "
                     + "port 28748 is allowed through the firewall.";
         }
         if (error instanceof SocketTimeoutException) {

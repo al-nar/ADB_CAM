@@ -13,15 +13,15 @@ fi
 
 current=$(xfconf-query -c xfce4-keyboard-shortcuts -p "$PROPERTY" 2>/dev/null || true)
 if [ "$current" = "$COMMAND" ]; then
-    echo "Ctrl+Shift+R is already configured to start CAM_REC."
+    echo "Ctrl+Shift+R is already configured to start AL-LINK."
     exit 0
 fi
 if [ "$current" = "$PREVIOUS_COMMAND" ]; then
     if xfconf-query -c xfce4-keyboard-shortcuts -p "$PROPERTY" -s "$COMMAND" 2>/dev/null; then
-        echo "Updated Ctrl+Shift+R to start the installed CAM_REC recorder."
+        echo "Updated Ctrl+Shift+R to start the installed AL-LINK recorder."
         exit 0
     fi
-    echo "Could not update the existing CAM_REC shortcut." >&2
+    echo "Could not update the existing AL-LINK shortcut." >&2
     exit 1
 fi
 if [ -n "$current" ]; then
@@ -34,4 +34,4 @@ if ! xfconf-query -c xfce4-keyboard-shortcuts -p "$PROPERTY" \
     echo "Could not configure Ctrl+Shift+R in XFCE." >&2
     exit 1
 fi
-echo "Configured Ctrl+Shift+R to start CAM_REC recording."
+echo "Configured Ctrl+Shift+R to start AL-LINK recording."

@@ -1,6 +1,6 @@
-#define AppName "CAM_REC Desktop Suite"
-#define AppVersion "1.2.8"
-#define AppPublisher "CAM_REC"
+#define AppName "AL-LINK Desktop Suite"
+#define AppVersion "1.2.9"
+#define AppPublisher "AL-LINK"
 
 [Setup]
 AppId={{6EF0AC9C-70C6-44EF-9492-E54DD8437AF4}
@@ -8,10 +8,10 @@ AppName={#AppName}
 AppVersion={#AppVersion}
 AppPublisher={#AppPublisher}
 DefaultDirName={localappdata}\Programs\CAM_REC
-DefaultGroupName=CAM_REC
+DefaultGroupName=AL-LINK
 PrivilegesRequired=lowest
 OutputDir=..\build
-OutputBaseFilename=CAM_REC-Windows-Setup-x64
+OutputBaseFilename=AL-LINK-Windows-Setup-x64
 SetupIconFile=cam-rec-mirror.ico
 UninstallDisplayIcon={app}\CAM_REC.exe
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -28,25 +28,25 @@ Source: "..\dist\CAM_REC-Mirror.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\dist\CAM_REC-Phone-Controls.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\build\platform-tools\*"; DestDir: "{app}\platform-tools"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\build\scrcpy\*"; DestDir: "{app}\scrcpy"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "..\build\CAM_REC-Windows-README.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\build\AL-LINK-Windows-README.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\CAM_REC Screen Recorder"; Filename: "{app}\CAM_REC.exe"
-Name: "{group}\CAM_REC Phone Mirror"; Filename: "{app}\CAM_REC-Mirror.exe"
-Name: "{group}\CAM_REC Phone Controls"; Filename: "{app}\CAM_REC-Phone-Controls.exe"
-Name: "{autodesktop}\CAM_REC Screen Recorder"; Filename: "{app}\CAM_REC.exe"; Tasks: desktopicon
-Name: "{autodesktop}\CAM_REC Phone Mirror"; Filename: "{app}\CAM_REC-Mirror.exe"; Tasks: desktopicon
+Name: "{group}\AL-LINK Screen Recorder"; Filename: "{app}\CAM_REC.exe"
+Name: "{group}\AL-LINK Phone Mirror"; Filename: "{app}\CAM_REC-Mirror.exe"
+Name: "{group}\AL-LINK Phone Controls"; Filename: "{app}\CAM_REC-Phone-Controls.exe"
+Name: "{autodesktop}\AL-LINK Screen Recorder"; Filename: "{app}\CAM_REC.exe"; Tasks: desktopicon
+Name: "{autodesktop}\AL-LINK Phone Mirror"; Filename: "{app}\CAM_REC-Mirror.exe"; Tasks: desktopicon
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Shortcuts:"
-Name: "firewall"; Description: "Allow CAM_REC phone connections through Windows Firewall (TCP 28743, 28745, 28747)"; GroupDescription: "Network access:"; Flags: checkedonce
+Name: "firewall"; Description: "Allow AL-LINK phone connections through Windows Firewall (TCP 28743, 28745, 28747)"; GroupDescription: "Network access:"; Flags: checkedonce
 
 [Run]
-Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""if (-not (Get-NetFirewallRule -DisplayName 'CAM_REC Desktop Suite Phone Ports' -ErrorAction SilentlyContinue)) {{ New-NetFirewallRule -DisplayName 'CAM_REC Desktop Suite Phone Ports' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 28743,28745,28747 -RemoteAddress LocalSubnet,100.64.0.0/10 -Profile Any -ErrorAction Stop }}"""; Verb: runas; Flags: shellexec runhidden waituntilterminated; Tasks: firewall
-Filename: "{app}\CAM_REC.exe"; Description: "Launch CAM_REC"; Flags: postinstall nowait skipifsilent
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""if (-not (Get-NetFirewallRule -DisplayName 'AL-LINK Desktop Suite Phone Ports' -ErrorAction SilentlyContinue)) {{ New-NetFirewallRule -DisplayName 'AL-LINK Desktop Suite Phone Ports' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 28743,28745,28747 -RemoteAddress LocalSubnet,100.64.0.0/10 -Profile Any -ErrorAction Stop }}; Get-NetFirewallRule -DisplayName 'CAM_REC Desktop Suite Phone Ports' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue"""; Verb: runas; Flags: shellexec runhidden waituntilterminated; Tasks: firewall
+Filename: "{app}\CAM_REC.exe"; Description: "Launch AL-LINK"; Flags: postinstall nowait skipifsilent
 
 [UninstallRun]
-Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""Get-NetFirewallRule -DisplayName 'CAM_REC Desktop Suite Phone Ports' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction Stop"""; Verb: runas; Flags: shellexec runhidden waituntilterminated; RunOnceId: "RemoveCamRecFirewallRule"
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""Get-NetFirewallRule -DisplayName 'AL-LINK Desktop Suite Phone Ports' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction Stop"""; Verb: runas; Flags: shellexec runhidden waituntilterminated; RunOnceId: "RemoveAlLinkFirewallRule"
 
 [Code]
 procedure AddCamRecPath();

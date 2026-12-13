@@ -12,7 +12,7 @@ fi
 
 mkdir -p "$OUTPUT_DIR"
 rm -rf "$OUTPUT_DIR/CAM_REC-Mirror"
-rm -f "$OUTPUT_DIR/CAM_REC-Linux-Phone-Mirror-x86_64.tar.gz"
+rm -f "$OUTPUT_DIR/AL-LINK-Linux-Phone-Mirror-x86_64.tar.gz"
 python3 -m PyInstaller \
     --clean \
     --noconfirm \
@@ -20,8 +20,8 @@ python3 -m PyInstaller \
     --workpath "$WORK_DIR" \
     "$ROOT_DIR/packaging/CAM_REC-Mirror.spec"
 
-cat > "$OUTPUT_DIR/CAM_REC-Mirror-Linux-README.txt" <<'EOF'
-CAM_REC Direct Phone Mirror (Linux x86_64)
+cat > "$OUTPUT_DIR/AL-LINK-Mirror-Linux-README.txt" <<'EOF'
+AL-LINK Direct Phone Mirror (Linux x86_64)
 
 Run ./CAM_REC-Mirror from a terminal. The receiver prints its network address,
 mirror port (28743), standby port (28745), and saved pairing PIN. Enter
@@ -30,7 +30,7 @@ starts only after you tap Start mirroring and approve Android's prompt. Keep
 this folder together; the executable uses files in _internal.
 
 The Linux screen recorder can also request the phone camera without ADB.
-Grant Camera permission and enable desktop camera requests in CAM_REC, keep
+Grant Camera permission and enable desktop camera requests in AL-LINK, keep
 the mirror receiver running, and allow inbound TCP port 28746. Android shows
 the camera indicator and a stop notification during capture.
 
@@ -50,8 +50,8 @@ install -m 644 "$ROOT_DIR/cam-rec-mirror.svg" "$OUTPUT_DIR/cam-rec-mirror.svg"
 
 (
     cd "$OUTPUT_DIR"
-    tar -czf CAM_REC-Linux-Phone-Mirror-x86_64.tar.gz \
-        CAM_REC-Mirror CAM_REC-Mirror-Linux-README.txt install.sh cam-rec-mirror.svg
+    tar -czf AL-LINK-Linux-Phone-Mirror-x86_64.tar.gz \
+        CAM_REC-Mirror AL-LINK-Mirror-Linux-README.txt install.sh cam-rec-mirror.svg
 )
-CAM_REC_DESKTOP_VERSION=1.1.28 "$ROOT_DIR/packaging/build-linux-deb.sh"
-printf 'Created %s/CAM_REC-Linux-Phone-Mirror-x86_64.tar.gz\n' "$OUTPUT_DIR"
+CAM_REC_DESKTOP_VERSION=1.1.29 "$ROOT_DIR/packaging/build-linux-deb.sh"
+printf 'Created %s/AL-LINK-Linux-Phone-Mirror-x86_64.tar.gz\n' "$OUTPUT_DIR"

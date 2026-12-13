@@ -88,7 +88,7 @@ public final class PhonePresenceService extends Service {
                     sendFileResponse(requestId, PhoneFileAccess.execute(this, request));
                 }
             } catch (Exception error) {
-                Log.w(TAG, "CAM_REC file operation failed.", error);
+                Log.w(TAG, "AL-LINK file operation failed.", error);
                 sendFileResponse(requestId, errorResponse(error.getMessage()));
             } finally {
                 fileOperationActive.set(false);
@@ -153,7 +153,7 @@ public final class PhonePresenceService extends Service {
                 == android.content.pm.PackageManager.PERMISSION_GRANTED;
         if (!enabled) {
             sendCameraStatus(requestToken,
-                    "ERROR enable camera requests and grant Camera permission in CAM_REC");
+                    "ERROR enable camera requests and grant Camera permission in AL-LINK");
             return;
         }
         try {
@@ -419,7 +419,7 @@ public final class PhonePresenceService extends Service {
                 : new Notification.Builder(this);
         return builder
                 .setSmallIcon(android.R.drawable.ic_menu_view)
-                .setContentTitle("CAM_REC connected mode")
+                .setContentTitle("AL-LINK connected mode")
                 .setContentText(message)
                 .setOngoing(true)
                 .setContentIntent(contentPending)

@@ -42,11 +42,12 @@ public final class AndroidToolsActivity extends Activity {
     private static final int REQUEST_APK = 7201;
     private static final int REQUEST_SHARED_FOLDER = 7202;
     private static final int REQUEST_UNKNOWN_SOURCES = 7203;
-    private static final int DARK = 0xff0b1118;
-    private static final int CARD = 0xff121d27;
+    private static final int DARK = 0xff0a121d;
+    private static final int CARD = 0xff22243a;
     private static final int TEXT = 0xffedf4f6;
-    private static final int MUTED = 0xff9eb2bc;
-    private static final int ACCENT = 0xff5be0c3;
+    private static final int MUTED = 0xff97aebe;
+    private static final int ACCENT = 0xff48dacc;
+    private static final int BLUE = 0xff39aaf6;
     private static final String PREFERENCES = "android_device_tools";
     private static final String HIDDEN_PACKAGES = "hidden_app_packages";
 
@@ -67,11 +68,17 @@ public final class AndroidToolsActivity extends Activity {
     private void buildUi() {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(DARK);
+        root.setBackground(new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0xff0a302f, 0xff0f1d30, 0xff251335}
+        ));
         root.setPadding(dp(18), dp(12), dp(18), dp(10));
 
-        TextView heading = label("ANDROID DEVICE TOOLS", 22, TEXT, true);
+        TextView heading = label("AL-LINK", 22, TEXT, true);
         root.addView(heading, matchWrap());
+        TextView section = label("ANDROID DEVICE TOOLS", 10, ACCENT, true);
+        section.setLetterSpacing(0.13f);
+        root.addView(section, matchWrap());
         TextView note = label(
                 "Uses Android’s standard prompts and permissions. No ADB or shell access.",
                 13, MUTED, false
@@ -92,7 +99,7 @@ public final class AndroidToolsActivity extends Activity {
         addSection("INSTALL & BUILD");
         addButton("Install APK from a file", this::chooseApk);
         addButton("Review APK sent from computer", this::reviewTerminalApk);
-        addButton("Build latest CAM_REC on PC & install", this::downloadLatestCamRec);
+        addButton("Build latest AL-LINK on PC & install", this::downloadLatestCamRec);
         addSection("APPS");
         addButton("Search, launch, or hide apps", () -> chooseInstalledApp(false));
         addButton("Search and uninstall a user app", () -> chooseInstalledApp(true));
@@ -131,14 +138,15 @@ public final class AndroidToolsActivity extends Activity {
     private GradientDrawable rounded(int fill) {
         GradientDrawable shape = new GradientDrawable();
         shape.setColor(fill);
-        shape.setCornerRadius(dp(9));
-        shape.setStroke(dp(1), Color.rgb(45, 65, 77));
+        shape.setCornerRadius(dp(15));
+        shape.setStroke(dp(1), Color.rgb(64, 86, 112));
         return shape;
     }
 
     private void addSection(String title) {
         TextView heading = label(title, 12, ACCENT, true);
         heading.setPadding(dp(2), dp(14), dp(2), dp(5));
+        heading.setLetterSpacing(0.1f);
         content.addView(heading, matchWrap());
     }
 
@@ -155,8 +163,15 @@ public final class AndroidToolsActivity extends Activity {
         button.setText(title);
         button.setTextColor(TEXT);
         button.setAllCaps(false);
-        button.setBackgroundTintList(android.content.res.ColorStateList.valueOf(CARD));
+        GradientDrawable background = new GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                new int[]{Color.rgb(48, 62, 82), Color.rgb(35, 37, 59)}
+        );
+        background.setCornerRadius(dp(14));
+        background.setStroke(dp(1), Color.rgb(64, 86, 112));
+        button.setBackground(background);
         button.setMinHeight(dp(48));
+        button.setElevation(dp(2));
         return button;
     }
 
@@ -246,7 +261,7 @@ public final class AndroidToolsActivity extends Activity {
                     Uri.parse("package:" + getPackageName())
             );
             startActivityForResult(settings, REQUEST_UNKNOWN_SOURCES);
-            setStatus("Allow CAM_REC to request APK installs, then return here.");
+            setStatus("Allow AL-LINK to request APK installs, then return here.");
             return;
         }
         launchInstaller(uri);
@@ -448,8 +463,8 @@ public final class AndroidToolsActivity extends Activity {
             Button hiddenToggle,
             AlertDialog dialog
     ) {
-        setStatus(showHidden ? "App restored to the CAM_REC list."
-                : "App hidden from the CAM_REC list.");
+        setStatus(showHidden ? "App restored to the AL-LINK list."
+                : "App hidden from the AL-LINK list.");
         renderAppRows(
                 apps, uninstall, filter, showHidden, rows, hiddenToggle, dialog
         );
@@ -528,7 +543,7 @@ public final class AndroidToolsActivity extends Activity {
         }
         String details = "Device: " + Build.MANUFACTURER + " " + Build.MODEL
                 + "\nAndroid: " + Build.VERSION.RELEASE + " (API " + Build.VERSION.SDK_INT + ")"
-                + "\nCAM_REC: " + appVersion
+                + "\nAL-LINK: " + appVersion
                 + "\nStorage available: " + android.text.format.Formatter.formatFileSize(this, available)
                 + " of " + android.text.format.Formatter.formatFileSize(this, total)
                 + "\nMemory available: " + android.text.format.Formatter.formatFileSize(

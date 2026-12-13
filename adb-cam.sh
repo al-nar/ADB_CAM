@@ -40,7 +40,7 @@ manage_mirror_service() {
             install -d -m 700 "$unit_dir" "$autostart_dir"
             cat > "$unit_path" <<EOF
 [Unit]
-Description=CAM_REC Android phone mirror and remote receiver
+Description=AL-LINK Android phone mirror and remote receiver
 After=graphical-session.target
 
 [Service]
@@ -55,8 +55,8 @@ EOF
             cat > "$autostart_path" <<EOF
 [Desktop Entry]
 Type=Application
-Name=CAM_REC Phone Receiver
-Comment=Start the saved CAM_REC phone connection at desktop login
+Name=AL-LINK Phone Receiver
+Comment=Start the saved AL-LINK phone connection at desktop login
 Exec="$SCRIPT_DIR/adb-cam.sh" service start
 Terminal=false
 X-GNOME-Autostart-enabled=true
@@ -132,21 +132,21 @@ case "$ACTION" in
         ;;
     files)
         if [[ ! -f "$SCRIPT_DIR/phone-file-manager.py" ]]; then
-            echo "CAM_REC phone file manager is not installed." >&2
+            echo "AL-LINK phone file manager is not installed." >&2
             exit 1
         fi
         exec python3 "$SCRIPT_DIR/phone-file-manager.py"
         ;;
     install)
         if [[ ! -f "$SCRIPT_DIR/phone-install.py" ]]; then
-            echo "CAM_REC APK install command is not installed." >&2
+            echo "AL-LINK APK install command is not installed." >&2
             exit 1
         fi
         exec python3 "$SCRIPT_DIR/phone-install.py" "${2:-}"
         ;;
     credentials)
         if [[ ! -f "$SCRIPT_DIR/pc-credentials.py" ]]; then
-            echo "CAM_REC credential recovery tool is not installed." >&2
+            echo "AL-LINK credential recovery tool is not installed." >&2
             exit 1
         fi
         exec python3 "$SCRIPT_DIR/pc-credentials.py"

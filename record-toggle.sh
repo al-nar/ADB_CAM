@@ -848,9 +848,9 @@ select_phone_camera() {
                 "pc" "Use the PC camera")
 
         if [ "$have_adb" != "1" ] && [ "${#CAMREC_DEVICE_IDS[@]}" -gt 0 ]; then
-            text="CAM_REC phone connected in standby. Select it to start camera streaming."
+            text="AL-LINK phone connected in standby. Select it to start camera streaming."
         elif [ "$have_adb" != "1" ]; then
-            text="adb or scrcpy is not installed. Connect CAM_REC in standby or use a network camera URL."
+            text="adb or scrcpy is not installed. Connect AL-LINK in standby or use a network camera URL."
         elif [ "${#DEV_SERIALS[@]}" -eq 0 ]; then
             text="No Android device detected over adb."$'\n'
             if [ "${#CAMREC_DEVICE_IDS[@]}" -eq 0 ]; then

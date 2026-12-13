@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""GTK viewer for CAM_REC's direct phone mirror."""
+"""GTK viewer for AL-LINK's direct phone mirror."""
 import base64
 import pathlib
 import subprocess
@@ -15,7 +15,7 @@ gi.require_version("Gst", "1.0")
 from gi.repository import Gdk, GLib, Gst, Gtk
 
 
-APP_NAME = "CAM_REC Phone Mirror"
+APP_NAME = "AL-LINK Phone Mirror"
 MAX_PACKET_SIZE = 8 * 1024 * 1024
 MAX_STATUS_SIZE = 4096
 MAX_TYPED_TEXT_BYTES = 16000
@@ -470,7 +470,7 @@ class MirrorViewer(Gtk.Window):
             if not success:
                 if self.phone_controls_enabled is False:
                     self.status.set_text(
-                        "Phone controls are off · enable CAM_REC in Android Accessibility settings"
+                        "Phone controls are off · enable AL-LINK in Android Accessibility settings"
                     )
                 elif command == "TYPE":
                     self.status.set_text(
@@ -506,7 +506,7 @@ class MirrorViewer(Gtk.Window):
             "Backspace/Escape sends Back, F11 toggles fullscreen, and Ctrl + or Ctrl - changes zoom. "
             "To type normally, click a phone text field, then type directly while the mirror window is focused. "
             "Use the normal keyboard, including Shift and input-method composition. "
-            "If navigation does not work, enable CAM_REC Phone controls in Android Accessibility settings. "
+            "If navigation does not work, enable AL-LINK Phone controls in Android Accessibility settings. "
             "If disconnected, check that adb-cam mirror is still running and start sharing again in the phone app. "
             "The pairing PIN is temporary and is not saved."
         )

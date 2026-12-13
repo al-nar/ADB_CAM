@@ -132,7 +132,7 @@ public final class CameraStreamService extends Service {
                 : new Notification.Builder(this);
         return builder
                 .setSmallIcon(android.R.drawable.ic_menu_camera)
-                .setContentTitle("CAM_REC camera in use")
+                .setContentTitle("AL-LINK camera in use")
                 .setContentText(message)
                 .setOngoing(true)
                 .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop camera", stopPending)
@@ -293,7 +293,7 @@ public final class CameraStreamService extends Service {
                                         + "x" + streamSize.getHeight());
                                 updateNotification("Streaming "
                                         + streamSize.getWidth() + "x"
-                                        + streamSize.getHeight() + " to CAM_REC");
+                                        + streamSize.getHeight() + " to AL-LINK");
                             } catch (CameraAccessException error) {
                                 reportCameraStatus("ERROR " + error.getMessage());
                                 stopSelf();

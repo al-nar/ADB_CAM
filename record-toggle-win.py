@@ -107,7 +107,7 @@ def launch_feature(feature):
         "controls": "rec-controls.py",
     }.get(feature)
     if not executable_name:
-        return {"ok": False, "message": f"Unknown CAM_REC feature: {feature}"}
+        return {"ok": False, "message": f"Unknown AL-LINK feature: {feature}"}
     if getattr(sys, "frozen", False):
         executable = Path(sys.executable).resolve().with_name(executable_name)
         command = [str(executable)]
@@ -129,7 +129,7 @@ def launch_feature(feature):
         )
     except OSError as error:
         return {"ok": False, "message": f"Could not open {feature}: {error}"}
-    return {"ok": True, "message": f"Opening CAM_REC {feature}."}
+    return {"ok": True, "message": f"Opening AL-LINK {feature}."}
 
 
 def gui():
@@ -140,7 +140,7 @@ def gui():
     from ui_branding import add_brand_watermark
 
     root = tk.Tk()
-    root.title("CAM_REC · Screen Recorder")
+    root.title("AL-LINK · Screen Recorder")
     root.geometry("540x560")
     root.minsize(480, 450)
     root.configure(background="#0b1118")
@@ -169,7 +169,7 @@ def gui():
 
     outer = ttk.Frame(root, padding=(28, 24))
     outer.pack(fill="both", expand=True)
-    ttk.Label(outer, text="CAM_REC   /   WINDOWS", style="Eyebrow.TLabel").pack(anchor="w")
+    ttk.Label(outer, text="AL-LINK   /   WINDOWS", style="Eyebrow.TLabel").pack(anchor="w")
     ttk.Label(outer, text="Screen Recorder", style="Title.TLabel").pack(anchor="w", pady=(5, 5))
     ttk.Label(outer, text="Capture your desktop. Pause anytime; save when you stop.",
               style="Muted.TLabel", wraplength=460).pack(anchor="w")
@@ -179,7 +179,7 @@ def gui():
     def open_feature(feature):
         result = launch_feature(feature)
         if not result.get("ok"):
-            messagebox.showerror("CAM_REC", result.get("message", "Could not open app."), parent=root)
+            messagebox.showerror("AL-LINK", result.get("message", "Could not open app."), parent=root)
 
     ttk.Button(
         feature_row, text="Mirror phone", style="Secondary.TButton",
@@ -224,7 +224,7 @@ def gui():
             detail = f"Saved to {result['path']}"
         detail_text.set(detail or "Ready to record.")
         if not result.get("ok") and action != "status":
-            messagebox.showerror("CAM_REC", detail or "The recorder could not complete that action.", parent=root)
+            messagebox.showerror("AL-LINK", detail or "The recorder could not complete that action.", parent=root)
         update_buttons(state)
         if action == "stop" and result.get("ok") and result.get("path"):
             open_videos.configure(state="normal")

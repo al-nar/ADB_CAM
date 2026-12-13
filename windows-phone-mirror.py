@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Windows receiver and interactive viewer for CAM_REC Android mirroring."""
+"""Windows receiver and interactive viewer for AL-LINK Android mirroring."""
 
 import base64
 from array import array
@@ -24,7 +24,7 @@ from PIL import Image, ImageTk
 from ui_branding import add_brand_watermark
 
 
-APP_NAME = "CAM_REC Phone Mirror"
+APP_NAME = "AL-LINK Phone Mirror"
 DEFAULT_PORT = 28743
 APK_PORT = 28744
 PRESENCE_PORT = 28745

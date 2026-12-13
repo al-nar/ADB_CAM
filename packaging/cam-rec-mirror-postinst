@@ -7,14 +7,14 @@ fi
 
 user=${SUDO_USER:-}
 if [ -z "$user" ] || [ "$user" = root ] || ! command -v runuser >/dev/null 2>&1; then
-    echo "CAM_REC installed. In an XFCE terminal, run 'cam-rec-setup-shortcut' to enable Ctrl+Shift+R."
+    echo "AL-LINK installed. In an XFCE terminal, run 'cam-rec-setup-shortcut' to enable Ctrl+Shift+R."
     exit 0
 fi
 
 uid=$(id -u "$user" 2>/dev/null || true)
 home=$(getent passwd "$user" | cut -d: -f6)
 if [ -z "$uid" ] || [ -z "$home" ]; then
-    echo "CAM_REC installed. Run 'cam-rec-setup-shortcut' in your XFCE session to enable Ctrl+Shift+R."
+    echo "AL-LINK installed. Run 'cam-rec-setup-shortcut' in your XFCE session to enable Ctrl+Shift+R."
     exit 0
 fi
 
@@ -37,4 +37,4 @@ if [ -n "${DISPLAY:-}" ] && [ -n "$bus_address" ]; then
     fi
 fi
 
-echo "CAM_REC installed. In an XFCE terminal, run 'cam-rec-setup-shortcut' to enable Ctrl+Shift+R."
+echo "AL-LINK installed. In an XFCE terminal, run 'cam-rec-setup-shortcut' to enable Ctrl+Shift+R."

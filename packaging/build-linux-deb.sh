@@ -5,7 +5,7 @@ ROOT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 APP_DIR="$ROOT_DIR/build/share/CAM_REC-Mirror"
 PACKAGE_ROOT="$ROOT_DIR/build/deb-root"
 PACKAGE_DIR="$ROOT_DIR/build/packages"
-VERSION=${CAM_REC_DESKTOP_VERSION:-1.1.28}
+VERSION=${CAM_REC_DESKTOP_VERSION:-1.1.29}
 
 if [[ ! -x "$APP_DIR/CAM_REC-Mirror" ]]; then
     printf 'Build the Linux mirror bundle before creating its installer.\n' >&2
@@ -68,15 +68,15 @@ Priority: optional
 Architecture: amd64
 Depends: ffmpeg, xdotool, openssl, python3, python3-tk, python3-gi, python3-cairo, gir1.2-gtk-3.0, gir1.2-gstreamer-1.0, gstreamer1.0-tools, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-plugins-bad, gstreamer1.0-libav, x11-xserver-utils, xfconf, libgtk-3-0, libglib2.0-0, libgstreamer1.0-0, libgstreamer-plugins-base1.0-0, libx11-6, libxext6, libxrender1, libxfixes3, libxcb1, libxkbcommon0, libfontconfig1, adwaita-icon-theme
 Recommends: adb, scrcpy
-Maintainer: CAM_REC
-Description: Linux desktop recording and Android phone mirroring
+Maintainer: AL-LINK
+Description: AL-LINK Linux desktop recording and Android phone mirroring
  Screen-recording tools with XFCE shortcuts and a standalone Android phone
  mirror and control application.
 EOF
 
 cat > "$PACKAGE_ROOT/usr/share/applications/cam-rec-mirror.desktop" <<'EOF'
 [Desktop Entry]
-Name=CAM_REC Phone Mirror
+Name=AL-LINK Phone Mirror
 Comment=Mirror and control your Android phone
 Exec=/opt/cam-rec-mirror/CAM_REC-Mirror
 Icon=/opt/cam-rec-mirror/cam-rec-mirror.svg
@@ -88,7 +88,7 @@ EOF
 
 cat > "$PACKAGE_ROOT/usr/share/applications/cam-rec.desktop" <<'EOF'
 [Desktop Entry]
-Name=CAM_REC Screen Recorder
+Name=AL-LINK Screen Recorder
 Comment=Record the Linux desktop and optionally show a camera
 Exec=/usr/bin/record-toggle start
 Icon=media-record
@@ -99,7 +99,7 @@ EOF
 
 cat > "$PACKAGE_ROOT/usr/share/applications/cam-rec-phone-files.desktop" <<'EOF'
 [Desktop Entry]
-Name=CAM_REC Phone Files
+Name=AL-LINK Phone Files
 Comment=Browse and transfer files on a connected Android phone
 Exec=/usr/bin/adb-cam files
 Icon=system-file-manager
@@ -114,7 +114,7 @@ install -m 755 "$ROOT_DIR/packaging/cam-rec-mirror-postrm" \
     "$PACKAGE_ROOT/DEBIAN/postrm"
 
 cat > "$PACKAGE_ROOT/usr/share/doc/cam-rec-mirror/README" <<'EOF'
-CAM_REC Linux Desktop Suite
+AL-LINK Linux Desktop Suite
 
 Start screen recording with Ctrl+Shift+R in XFCE, or run:
   record-toggle start
@@ -123,7 +123,7 @@ Pause/resume with Ctrl+Shift+P and stop with Ctrl+Shift+S.
 If the XFCE shortcut could not be configured during installation, run:
   cam-rec-setup-shortcut
 
-Launch CAM_REC Phone Mirror from the applications menu. It prints the
+Launch AL-LINK Phone Mirror from the applications menu. It prints the
 computer address, port, and saved pairing PIN. Enter these in the Android
 companion app and approve Android screen sharing.
 
@@ -133,8 +133,8 @@ Allow inbound TCP port 28746. Android shows its camera indicator and a
 persistent stop notification while the camera is streaming.
 
 For phone file browsing and transfers, first choose a shared-storage folder in
-the Android CAM_REC app, then connect the phone in standby. Launch
-**CAM_REC Phone Files** or run `adb-cam files`. Allow inbound TCP ports 28745
+the Android AL-LINK app, then connect the phone in standby. Launch
+**AL-LINK Phone Files** or run `adb-cam files`. Allow inbound TCP ports 28745
 and 28747 through the computer firewall. Android's folder picker grants access
 only to the selected shared folder; private app data and protected system files
 are not accessible.
@@ -149,5 +149,5 @@ EOF
 chmod 755 "$PACKAGE_ROOT/opt/cam-rec-mirror/CAM_REC-Mirror"
 install -d "$PACKAGE_DIR"
 dpkg-deb --build --root-owner-group "$PACKAGE_ROOT" \
-    "$PACKAGE_DIR/cam-rec-mirror_${VERSION}_amd64.deb"
-printf 'Created %s\n' "$PACKAGE_DIR/cam-rec-mirror_${VERSION}_amd64.deb"
+    "$PACKAGE_DIR/AL-LINK-Linux-${VERSION}-amd64.deb"
+printf 'Created %s\n' "$PACKAGE_DIR/AL-LINK-Linux-${VERSION}-amd64.deb"

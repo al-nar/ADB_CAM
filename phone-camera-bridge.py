@@ -40,7 +40,7 @@ def control(request):
         connection.sendall((json.dumps(request) + "\n").encode())
         response = connection.makefile("rb").readline(16384)
     if not response:
-        raise RuntimeError("The CAM_REC phone receiver closed its local control connection.")
+        raise RuntimeError("The AL-LINK phone receiver closed its local control connection.")
     result = json.loads(response)
     if result.get("ok") is False:
         raise RuntimeError(result.get("error", "Camera request failed."))

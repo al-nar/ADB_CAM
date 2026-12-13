@@ -1,3 +1,4 @@
 <resources>
-    <string name="phone_control_description">Allows the paired CAM_REC mirror viewer to send screen gestures and navigation actions, and to edit the focused text field when you type on the computer keyboard.</string>
+    <string name="app_name">AL-LINK</string>
+    <string name="phone_control_description">Allows the paired AL-LINK mirror viewer to send screen gestures and navigation actions, and to edit the focused text field when you type on the computer keyboard.</string>
 </resources>

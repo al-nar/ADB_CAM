@@ -432,7 +432,7 @@ final class PhoneFileAccess {
         String value = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
                 .getString(TREE_URI, null);
         if (value == null) {
-            throw new IOException("Choose a shared-storage folder in CAM_REC first.");
+            throw new IOException("Choose a shared-storage folder in AL-LINK first.");
         }
         return Uri.parse(value);
     }

@@ -254,6 +254,14 @@ class PcRemoteHandler(http.server.BaseHTTPRequestHandler):
             except (OSError, RuntimeError, subprocess.SubprocessError) as error:
                 self.send_json(503, {"error": str(error)})
             return
+        if self.path == "/v1/wake-info":
+            if not self.authorized():
+                return
+            try:
+                self.send_json(200, self.get_wake_on_lan_config())
+            except (OSError, RuntimeError, subprocess.SubprocessError, ValueError) as error:
+                self.send_json(503, {"error": str(error)})
+            return
         if self.path == "/v1/apk":
             if not self.authorized():
                 return
@@ -544,7 +552,12 @@ class PcRemoteHandler(http.server.BaseHTTPRequestHandler):
                     200, {"ok": True, "message": self.close_desktop_window(request)}
                 )
             elif self.path == "/v1/unlock":
-                status, message = self.perform_unlock(request)
+                try:
+                    status, message = self.perform_unlock(request)
+                except (OSError, ValueError, TypeError, subprocess.SubprocessError,
+                        RuntimeError) as error:
+                    print(f"PC unlock stopped: {error}", flush=True)
+                    raise
                 self.send_json(
                     status,
                     {"ok": status == 200, "message": message}
@@ -822,6 +835,308 @@ class PcRemoteHandler(http.server.BaseHTTPRequestHandler):
         )
         return result.stdout.strip()
 
+    def session_is_locked(self, session):
+        return PcRemoteHandler.session_is_locked_for_session(
+            session, self.session_property
+        )
+
+    @staticmethod
+    def get_wake_on_lan_config():
+        ip = shutil.which("ip")
+        if ip is None:
+            raise RuntimeError("The Linux ip network tool is not installed.")
+        routes = subprocess.run(
+            [ip, "-j", "-4", "route", "show", "default"],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        for route in json.loads(routes.stdout):
+            interface = route.get("dev", "")
+            if (not isinstance(interface, str) or not interface
+                    or not pathlib.Path("/sys/class/net", interface, "wireless").exists()):
+                continue
+            link = subprocess.run(
+                [ip, "-j", "link", "show", "dev", interface],
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            links = json.loads(link.stdout)
+            if len(links) != 1:
+                continue
+            mac = links[0].get("address", "").lower()
+            if not re.fullmatch(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", mac):
+                continue
+            addresses = subprocess.run(
+                [ip, "-j", "-4", "address", "show", "dev", interface],
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            for item in json.loads(addresses.stdout):
+                for address in item.get("addr_info", []):
+                    broadcast = address.get("broadcast", "")
+                    if re.fullmatch(r"(?:[0-9]{1,3}\.){3}[0-9]{1,3}", broadcast):
+                        nmcli = shutil.which("nmcli")
+                        if nmcli is not None:
+                            profile_result = subprocess.run(
+                                [nmcli, "-g", "GENERAL.CONNECTION", "device", "show",
+                                 interface],
+                                check=True,
+                                capture_output=True,
+                                text=True,
+                                timeout=5,
+                            )
+                            profile = profile_result.stdout.strip()
+                            if not profile or profile == "--":
+                                raise RuntimeError(
+                                    "The active Wi-Fi connection has no NetworkManager "
+                                    "profile to configure for wake."
+                                )
+                            wake_result = subprocess.run(
+                                [nmcli, "-g", "802-11-wireless.wake-on-wlan",
+                                 "connection", "show", profile],
+                                check=True,
+                                capture_output=True,
+                                text=True,
+                                timeout=5,
+                            )
+                            try:
+                                wake_flags = int(wake_result.stdout.strip(), 0)
+                            except ValueError as error:
+                                raise RuntimeError(
+                                    "Could not verify the Wi-Fi magic-packet setting."
+                                ) from error
+                            if not wake_flags & 0x8:
+                                raise RuntimeError(
+                                    "Enable magic-packet Wake-on-WLAN for the active "
+                                    "NetworkManager Wi-Fi profile before using Sleep."
+                                )
+                        return {
+                            "interface": interface,
+                            "mac": mac,
+                            "broadcast": broadcast,
+                        }
+        raise RuntimeError(
+            "Could not find an active Wi-Fi interface and IPv4 broadcast address "
+            "for same-network wake."
+        )
+
+    @staticmethod
+    def session_is_locked_for_session(session, property_reader=None):
+        if property_reader is None:
+            property_reader = PcRemoteHandler.session_property
+        if property_reader(session, "LockedHint").lower() == "yes":
+            return True
+
+        screensaver = shutil.which("xfce4-screensaver-command")
+        if screensaver is None:
+            return False
+        result = subprocess.run(
+            [screensaver, "--query"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        return "the screensaver is active" in result.stdout.lower()
+
+    @staticmethod
+    def focus_xfce_screensaver(xdotool):
+        screensaver = shutil.which("xfce4-screensaver")
+        if screensaver is None:
+            raise RuntimeError("The XFCE screen-lock process could not be located.")
+        search = subprocess.run(
+            [xdotool, "search", "--onlyvisible", "--name", "xfce4-screensaver"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if search.returncode != 0:
+            raise RuntimeError("Could not find the visible XFCE lock-screen window.")
+
+        candidates = []
+        for window_id in search.stdout.splitlines():
+            window_id = window_id.strip()
+            if not window_id.isdigit():
+                continue
+            owner = subprocess.run(
+                [xdotool, "getwindowpid", window_id],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            if owner.returncode != 0 or not owner.stdout.strip().isdigit():
+                continue
+            process_id = owner.stdout.strip()
+            try:
+                executable = os.readlink(f"/proc/{process_id}/exe")
+            except OSError:
+                continue
+            if os.path.realpath(executable) != os.path.realpath(screensaver):
+                continue
+            geometry = subprocess.run(
+                [xdotool, "getwindowgeometry", "--shell", window_id],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            if geometry.returncode != 0:
+                continue
+            dimensions = {}
+            for line in geometry.stdout.splitlines():
+                match = re.fullmatch(r"(X|Y|WIDTH|HEIGHT)=(-?[0-9]+)", line.strip())
+                if match:
+                    dimensions[match.group(1)] = int(match.group(2))
+            width = dimensions.get("WIDTH", 0)
+            height = dimensions.get("HEIGHT", 0)
+            area = width * height
+            if area > 100:
+                candidates.append((area, window_id, process_id))
+
+        if not candidates:
+            raise RuntimeError("Could not identify the visible XFCE lock-screen surface.")
+        _area, window_id, process_id = max(candidates)
+        subprocess.run(
+            [xdotool, "windowfocus", window_id],
+            check=True,
+            capture_output=True,
+            timeout=5,
+        )
+        focused = subprocess.run(
+            [xdotool, "getwindowfocus"],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        ).stdout.splitlines()
+        if not focused or not focused[0].strip().isdigit():
+            raise RuntimeError("Could not verify the focused XFCE lock-screen window.")
+        if focused[0].strip() != window_id:
+            raise RuntimeError("The XFCE lock-screen surface does not own keyboard focus.")
+        return window_id, process_id
+
+    @staticmethod
+    def focus_xfce_auth_dialog(xdotool, timeout=5):
+        helper_paths = (
+            shutil.which("xfce4-screensaver-dialog"),
+            "/usr/libexec/xfce4-screensaver-dialog",
+            "/usr/lib/xfce4/xfce4-screensaver/xfce4-screensaver-dialog",
+        )
+        helper_paths = {
+            os.path.realpath(path) for path in helper_paths
+            if path and os.path.isfile(path)
+        }
+        if not helper_paths:
+            raise RuntimeError("The XFCE password-dialog process could not be located.")
+
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            candidates = {}
+            with os.scandir("/proc") as processes:
+                for process in processes:
+                    if not process.name.isdigit():
+                        continue
+                    try:
+                        executable = os.path.realpath(os.readlink(
+                            f"/proc/{process.name}/exe"
+                        ))
+                    except OSError:
+                        continue
+                    if executable not in helper_paths:
+                        continue
+
+                    search = subprocess.run(
+                        [xdotool, "search", "--onlyvisible", "--pid", process.name],
+                        check=False,
+                        capture_output=True,
+                        text=True,
+                        timeout=5,
+                    )
+                    if search.returncode != 0:
+                        continue
+                    for window_id in search.stdout.splitlines():
+                        window_id = window_id.strip()
+                        if not window_id.isdigit():
+                            continue
+                        owner = subprocess.run(
+                            [xdotool, "getwindowpid", window_id],
+                            check=False,
+                            capture_output=True,
+                            text=True,
+                            timeout=5,
+                        )
+                        if (owner.returncode != 0
+                                or owner.stdout.strip() != process.name):
+                            continue
+                        geometry = subprocess.run(
+                            [xdotool, "getwindowgeometry", "--shell", window_id],
+                            check=False,
+                            capture_output=True,
+                            text=True,
+                            timeout=5,
+                        )
+                        if geometry.returncode != 0:
+                            continue
+                        dimensions = {}
+                        for line in geometry.stdout.splitlines():
+                            match = re.fullmatch(
+                                r"(WIDTH|HEIGHT)=([0-9]+)", line.strip()
+                            )
+                            if match:
+                                dimensions[match.group(1)] = int(match.group(2))
+                        area = dimensions.get("WIDTH", 0) * dimensions.get("HEIGHT", 0)
+                        if area > 0:
+                            candidates.setdefault(process.name, []).append(
+                                (area, window_id)
+                            )
+
+            if len(candidates) > 1:
+                raise RuntimeError(
+                    "Multiple XFCE password dialogs are visible; refusing to send input."
+                )
+            if candidates:
+                process_id, windows = next(iter(candidates.items()))
+                _area, window_id = max(windows)
+                subprocess.run(
+                    [xdotool, "windowfocus", window_id],
+                    check=True,
+                    capture_output=True,
+                    timeout=5,
+                )
+                focused = subprocess.run(
+                    [xdotool, "getwindowfocus"],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                ).stdout.strip()
+                if not focused.isdigit():
+                    raise RuntimeError(
+                        "Could not verify keyboard focus on XFCE's password dialog."
+                    )
+                focused_owner = subprocess.run(
+                    [xdotool, "getwindowpid", focused],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                ).stdout.strip()
+                if focused_owner != process_id:
+                    raise RuntimeError(
+                        "The XFCE password dialog does not own keyboard focus."
+                    )
+                return window_id, process_id
+            time.sleep(0.1)
+        raise RuntimeError("Could not focus XFCE's visible password-entry dialog.")
+
     def perform_unlock(self, request):
         if not isinstance(request, dict):
             raise ValueError("Invalid PC unlock request.")
@@ -829,6 +1144,7 @@ class PcRemoteHandler(http.server.BaseHTTPRequestHandler):
         if (not isinstance(password, str) or not password or len(password) > 256
                 or any(ord(char) < 32 or ord(char) == 127 for char in password)):
             raise ValueError("Enter a valid PC password of up to 256 characters.")
+        print("PC unlock request received.", flush=True)
 
         address = self.client_address[0]
         now = time.monotonic()
@@ -840,8 +1156,10 @@ class PcRemoteHandler(http.server.BaseHTTPRequestHandler):
         session = self.active_desktop_session()
         if self.session_property(session, "Type").lower() != "x11":
             raise RuntimeError("Phone unlock currently requires an X11 desktop session.")
-        if self.session_property(session, "LockedHint").lower() != "yes":
+        if not self.session_is_locked(session):
+            print("PC unlock stopped: desktop session is not locked.", flush=True)
             raise RuntimeError("Lock the PC first. The password is sent only to a locked screen.")
+        print("PC unlock: locked desktop confirmed.", flush=True)
         xdotool = shutil.which("xdotool")
         xset = shutil.which("xset")
         if xdotool is None or xset is None:
@@ -853,11 +1171,40 @@ class PcRemoteHandler(http.server.BaseHTTPRequestHandler):
             capture_output=True,
             timeout=5,
         )
-        time.sleep(0.5)
-        if self.session_property(session, "LockedHint").lower() != "yes":
+        print("PC unlock: display wake requested.", flush=True)
+        time.sleep(1)
+        if not self.session_is_locked(session):
             raise RuntimeError("The PC lock screen is no longer active; no password was sent.")
 
         try:
+            window_id, process_id = PcRemoteHandler.focus_xfce_screensaver(xdotool)
+            print(
+                f"PC unlock: verified XFCE lock surface {window_id} "
+                f"(process {process_id}).",
+                flush=True,
+            )
+            subprocess.run(
+                [xdotool, "key", "--clearmodifiers", "space"],
+                check=True,
+                capture_output=True,
+                timeout=5,
+            )
+            window_id, process_id = PcRemoteHandler.focus_xfce_auth_dialog(xdotool)
+            print(
+                f"PC unlock: focused XFCE password dialog {window_id} "
+                f"(process {process_id}).",
+                flush=True,
+            )
+            if not self.session_is_locked(session):
+                raise RuntimeError(
+                    "The PC lock screen is no longer active; no password was sent."
+                )
+            subprocess.run(
+                [xdotool, "key", "--clearmodifiers", "ctrl+a", "BackSpace"],
+                check=True,
+                capture_output=True,
+                timeout=5,
+            )
             subprocess.run(
                 [
                     xdotool, "type", "--clearmodifiers", "--delay", "25",
@@ -868,6 +1215,7 @@ class PcRemoteHandler(http.server.BaseHTTPRequestHandler):
                 capture_output=True,
                 timeout=15,
             )
+            print("PC unlock: password submitted to locked screen.", flush=True)
         finally:
             request["password"] = ""
             password = ""
@@ -880,10 +1228,10 @@ class PcRemoteHandler(http.server.BaseHTTPRequestHandler):
 
         for _attempt in range(10):
             time.sleep(0.5)
-            lock_state = self.session_property(session, "LockedHint").lower()
-            if lock_state == "no":
+            if not self.session_is_locked(session):
                 with self.server.unlock_lock:
                     self.server.unlock_failures.pop(address, None)
+                print("PC unlock succeeded.", flush=True)
                 return 200, "Linux unlocked the PC. The password was not saved."
         with self.server.unlock_lock:
             failures, _locked_until = self.server.unlock_failures.get(address, (0, 0))
@@ -891,7 +1239,9 @@ class PcRemoteHandler(http.server.BaseHTTPRequestHandler):
             locked_until = time.monotonic() + 300 if failures >= 5 else 0
             self.server.unlock_failures[address] = (failures, locked_until)
         if failures >= 5:
+            print("PC unlock failed: lock screen remained active.", flush=True)
             return 429, "Five unlock attempts failed. Try again in five minutes."
+        print("PC unlock failed: lock screen remained active.", flush=True)
         return 401, "Linux kept the PC locked. Check the password and keyboard layout."
 
     @staticmethod
@@ -905,11 +1255,20 @@ class PcRemoteHandler(http.server.BaseHTTPRequestHandler):
             return PcRemoteHandler.adjust_pc_brightness(action == "brightness_up")
         if action == "wake":
             xset = shutil.which("xset")
-            if xset is None:
-                raise RuntimeError("The PC display wake tool is not installed.")
+            xdotool = shutil.which("xdotool")
+            if xset is None or xdotool is None:
+                raise RuntimeError(
+                    "Waking the PC display requires xset and xdotool on the PC."
+                )
             subprocess.run(
                 [xset, "dpms", "force", "on"],
                 check=True,
+                timeout=5,
+            )
+            subprocess.run(
+                [xdotool, "key", "--clearmodifiers", "Shift_L"],
+                check=True,
+                capture_output=True,
                 timeout=5,
             )
             return "PC display awakened. Enter the Linux password at the PC to unlock."
@@ -943,7 +1302,7 @@ class PcRemoteHandler(http.server.BaseHTTPRequestHandler):
             raise RuntimeError(
                 "No supported terminal is installed to run passwd on the PC."
             )
-        if action in ("suspend", "reboot"):
+        if action in ("suspend", "hibernate", "reboot", "poweroff"):
             subprocess.run(
                 ["systemctl", "--no-block", action],
                 check=True,
@@ -1101,6 +1460,7 @@ class PcRemoteHandler(http.server.BaseHTTPRequestHandler):
             passwd = shutil.which("passwd")
             if passwd is None:
                 raise RuntimeError("The Linux passwd utility is not installed.")
+            print("PC password change: starting Linux passwd.", flush=True)
             child_pid = None
             master_fd = None
             child_state = [None]
@@ -1122,6 +1482,7 @@ class PcRemoteHandler(http.server.BaseHTTPRequestHandler):
                     "waiting for the current-password prompt",
                 )
                 if prompt == b"current password:":
+                    print("PC password change: current-password prompt received.", flush=True)
                     os.write(master_fd, current_password.encode("utf-8") + b"\n")
                     prompt = PcRemoteHandler.read_passwd_prompt(
                         master_fd,
@@ -1149,6 +1510,7 @@ class PcRemoteHandler(http.server.BaseHTTPRequestHandler):
                         "password and try again."
                     )
 
+                print("PC password change: new-password prompt received.", flush=True)
                 os.write(master_fd, new_password.encode("utf-8") + b"\n")
                 prompt = PcRemoteHandler.read_passwd_prompt(
                     master_fd,
@@ -1168,6 +1530,7 @@ class PcRemoteHandler(http.server.BaseHTTPRequestHandler):
                 if prompt != b"retype new password:":
                     raise RuntimeError("Linux could not continue the password change.")
 
+                print("PC password change: confirmation prompt received.", flush=True)
                 os.write(master_fd, confirmation.encode("utf-8") + b"\n")
                 deadline = time.monotonic() + 60
                 completion_output = bytearray()
@@ -1180,8 +1543,34 @@ class PcRemoteHandler(http.server.BaseHTTPRequestHandler):
                         try:
                             completion_output.extend(os.read(master_fd, 4096))
                         except OSError:
-                            pass
+                            if PcRemoteHandler.poll_passwd_process(
+                                    child_pid, child_state) is not None:
+                                break
+                            time.sleep(0.05)
+                            continue
+                        final_output = bytes(completion_output).lower()
+                        if b"retype new password:" in final_output:
+                            raise RuntimeError(
+                                "Linux asked to confirm the new password again. "
+                                "Check that both new-password entries match."
+                            )
+                        if b"new password:" in final_output:
+                            raise RuntimeError(
+                                "Linux password policy rejected that password. "
+                                "Choose a stronger one."
+                            )
+                        if (b"authentication token manipulation error" in final_output
+                                or b"password unchanged" in final_output):
+                            raise RuntimeError(
+                                "Linux could not apply the new password. Check the "
+                                "current password and Linux password policy."
+                            )
+                PcRemoteHandler.poll_passwd_process(child_pid, child_state)
                 if child_state[0] is None:
+                    print(
+                        "PC password change: passwd did not finish after confirmation.",
+                        flush=True,
+                    )
                     raise RuntimeError(
                         "Linux password change timed out while checking the confirmation."
                     )
@@ -1199,10 +1588,15 @@ class PcRemoteHandler(http.server.BaseHTTPRequestHandler):
                     )
                 exit_code = os.waitstatus_to_exitcode(child_state[0])
                 if exit_code != 0:
+                    print(
+                        "PC password change: passwd exited unsuccessfully after confirmation.",
+                        flush=True,
+                    )
                     raise RuntimeError(
                         "Linux did not change the password. Check the current password "
                         "and your account's password policy."
                     )
+                print("PC password change: Linux passwd completed successfully.", flush=True)
                 return "Linux changed the account password."
             finally:
                 if master_fd is not None:
@@ -1287,9 +1681,9 @@ class PcRemoteHandler(http.server.BaseHTTPRequestHandler):
             )
             if result.returncode not in (0, 3):
                 raise RuntimeError(
-                    result.stderr.strip() or "Could not read CAM_REC service status."
+                    result.stderr.strip() or "Could not read AL-LINK service status."
                 )
-            return f"CAM_REC phone receiver: {result.stdout.strip() or 'inactive'}"
+            return f"AL-LINK phone receiver: {result.stdout.strip() or 'inactive'}"
         raise ValueError("That diagnostic action is not available.")
 
 

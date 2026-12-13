@@ -27,7 +27,7 @@ PRESENCE_PORT = 28745
 FILE_TRANSFER_PORT = 28747
 PC_REMOTE_PORT = 28748
 TAILSCALE_NETWORK = ipaddress.ip_network("100.64.0.0/10")
-APP_NAME = "CAM_REC phone mirror"
+APP_NAME = "AL-LINK phone mirror"
 APK_NAME = "direct-mirror.apk"
 CAMERA_CONTROL_SOCKET = os.environ.get(
     "CAMREC_CAMERA_CONTROL_SOCKET",
@@ -262,7 +262,7 @@ def handle_presence_connection(connection, address, pin):
             if not message:
                 break
             if len(message) > 1_048_576 or not message.endswith(b"\n"):
-                raise ValueError("CAM_REC standby message exceeded its size limit.")
+                raise ValueError("AL-LINK standby message exceeded its size limit.")
             if message == b"PING\n":
                 with writer_lock:
                     connection.sendall(b"PONG\n")
@@ -359,7 +359,7 @@ def register_file_request(device_id, request_id):
     with PRESENCE_LOCK:
         device = PRESENCE_DEVICES.get(device_id)
         if device is None:
-            raise RuntimeError("The selected CAM_REC phone disconnected.")
+            raise RuntimeError("The selected AL-LINK phone disconnected.")
         responses = queue.Queue(maxsize=4)
         PENDING_FILE_REQUESTS[request_id] = responses
     return device, responses
@@ -377,7 +377,7 @@ def request_phone_file(device, responses, request_id, request):
     except OSError:
         with PRESENCE_LOCK:
             PENDING_FILE_REQUESTS.pop(request_id, None)
-        raise RuntimeError("The CAM_REC phone connection was lost.")
+        raise RuntimeError("The AL-LINK phone connection was lost.")
     try:
         message = responses.get(timeout=30)
     except queue.Empty as error:
@@ -608,7 +608,7 @@ def camera_control_server():
                     with PRESENCE_LOCK:
                         device = PRESENCE_DEVICES.get(device_id)
                     if device is None:
-                        raise ValueError("The selected CAM_REC phone disconnected.")
+                        raise ValueError("The selected AL-LINK phone disconnected.")
                     with device["writer_lock"]:
                         device["connection"].sendall(b"CAMERA_TOGGLE\n")
                     self.wfile.write(b'{"ok":true}\n')
@@ -679,7 +679,7 @@ def camera_control_server():
                 if device is None:
                     with PRESENCE_LOCK:
                         PENDING_CAMERA_REQUESTS.pop(token, None)
-                    raise ValueError("The selected CAM_REC phone disconnected.")
+                    raise ValueError("The selected AL-LINK phone disconnected.")
                 command = f"CAMERA_REQUEST {host} {port} {token}\n".encode("ascii")
                 try:
                     with device["writer_lock"]:
@@ -745,7 +745,7 @@ def start_presence_server(pin):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Receive a CAM_REC Android screen mirror.")
+    parser = argparse.ArgumentParser(description="Receive an AL-LINK Android screen mirror.")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
@@ -812,7 +812,7 @@ def main():
         print(f"Could not start the secure PC remote service: {error}", file=sys.stderr)
         return 1
 
-    print("CAM_REC direct phone mirror is waiting.")
+    print("AL-LINK direct phone mirror is waiting.")
     tailnet_addresses = [
         address for address in addresses
         if ipaddress.ip_address(address) in TAILSCALE_NETWORK

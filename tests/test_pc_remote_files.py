@@ -1,5 +1,6 @@
 import pathlib
 import tempfile
+import threading
 import unittest
 import io
 from types import SimpleNamespace
@@ -142,6 +143,376 @@ class PcRemoteFilesTest(unittest.TestCase):
             run.call_args_list[1].args[0],
             ["/usr/bin/xrandr", "--output", "eDP-1", "--brightness", "1.00"],
         )
+
+    @patch("pc_remote.time.sleep")
+    @patch("pc_remote.subprocess.run")
+    @patch.object(PcRemoteHandler, "focus_xfce_screensaver", return_value=("100", "3231"))
+    @patch.object(PcRemoteHandler, "focus_xfce_auth_dialog", return_value=("200", "4321"))
+    @patch(
+        "pc_remote.shutil.which",
+        side_effect=lambda name: {
+            "xdotool": "/usr/bin/xdotool",
+            "xset": "/usr/bin/xset",
+        }.get(name),
+    )
+    def test_unlock_reveals_password_prompt_before_typing(
+            self, _which, _focus_auth, _focus, run, _sleep):
+        lock_states = iter(("yes", "yes", "yes", "no"))
+        handler = SimpleNamespace(
+            server=SimpleNamespace(
+                unlock_lock=threading.Lock(),
+                unlock_failures={},
+            ),
+            client_address=("127.0.0.1", 1234),
+            active_desktop_session=lambda: "2",
+            session_property=lambda _session_id, key: (
+                "x11" if key == "Type" else next(lock_states)
+            ),
+        )
+        handler.session_is_locked = lambda session: (
+            PcRemoteHandler.session_is_locked(handler, session)
+        )
+        request = {"password": "test-password"}
+
+        status, message = PcRemoteHandler.perform_unlock(handler, request)
+
+        self.assertEqual(status, 200)
+        self.assertIn("unlocked", message)
+        self.assertEqual(request["password"], "")
+        commands = [call.args[0] for call in run.call_args_list]
+        self.assertEqual(commands[1], ["/usr/bin/xdotool", "key", "--clearmodifiers", "space"])
+        self.assertEqual(
+            commands[2],
+            ["/usr/bin/xdotool", "key", "--clearmodifiers", "ctrl+a", "BackSpace"],
+        )
+        self.assertEqual(commands[3][1], "type")
+        self.assertEqual(
+            commands[4], ["/usr/bin/xdotool", "key", "--clearmodifiers", "Return"]
+        )
+        self.assertEqual(_sleep.call_args_list[0].args[0], 1)
+        self.assertEqual(_focus.call_count, 1)
+        self.assertEqual(_focus_auth.call_count, 1)
+
+    @patch("pc_remote.time.sleep")
+    @patch("pc_remote.time.monotonic", side_effect=(0, 0.1))
+    @patch("pc_remote.subprocess.run")
+    @patch("pc_remote.os.scandir")
+    @patch("pc_remote.os.readlink", return_value="/usr/libexec/xfce4-screensaver-dialog")
+    @patch("pc_remote.os.path.isfile", return_value=True)
+    @patch("pc_remote.shutil.which", return_value=None)
+    def test_focuses_visible_xfce_password_dialog(
+            self, _which, _isfile, _readlink, _scandir, run, _monotonic, _sleep):
+        _scandir.return_value.__enter__.return_value = [
+            SimpleNamespace(name="4321")
+        ]
+
+        def result_for_command(command, **_kwargs):
+            arguments = tuple(command[1:])
+            if arguments[:1] == ("search",):
+                output = "200\n"
+            elif arguments == ("getwindowpid", "200"):
+                output = "4321\n"
+            elif arguments == ("getwindowgeometry", "--shell", "200"):
+                output = "WINDOW=200\nX=0\nY=0\nWIDTH=640\nHEIGHT=480\n"
+            elif arguments == ("getwindowfocus",):
+                output = "200\n"
+            elif arguments == ("getwindowpid", "200"):
+                output = "4321\n"
+            else:
+                output = ""
+            return SimpleNamespace(returncode=0, stdout=output)
+
+        run.side_effect = result_for_command
+
+        result = PcRemoteHandler.focus_xfce_auth_dialog("/usr/bin/xdotool")
+
+        self.assertEqual(result, ("200", "4321"))
+        self.assertEqual(
+            run.call_args_list[0].args[0],
+            ["/usr/bin/xdotool", "search", "--onlyvisible", "--pid", "4321"],
+        )
+        self.assertIn(
+            ["/usr/bin/xdotool", "windowfocus", "200"],
+            [call.args[0] for call in run.call_args_list],
+        )
+
+    @patch("pc_remote.os.path.isfile", return_value=False)
+    @patch("pc_remote.shutil.which", return_value=None)
+    def test_auth_dialog_focus_fails_when_helper_is_missing(self, _which, _isfile):
+        with self.assertRaisesRegex(RuntimeError, "password-dialog process"):
+            PcRemoteHandler.focus_xfce_auth_dialog("/usr/bin/xdotool")
+
+    @patch("pc_remote.time.sleep")
+    @patch("pc_remote.time.monotonic", side_effect=(0, 0.1))
+    @patch("pc_remote.subprocess.run")
+    @patch("pc_remote.os.scandir")
+    @patch("pc_remote.os.readlink", return_value="/usr/libexec/xfce4-screensaver-dialog")
+    @patch("pc_remote.os.path.isfile", return_value=True)
+    @patch("pc_remote.shutil.which", return_value=None)
+    def test_auth_dialog_focus_rejects_multiple_targets(
+            self, _which, _isfile, _readlink, scandir, run, _monotonic, _sleep):
+        scandir.return_value.__enter__.return_value = [
+            SimpleNamespace(name="4321"),
+            SimpleNamespace(name="4322"),
+        ]
+
+        def result_for_command(command, **_kwargs):
+            arguments = tuple(command[1:])
+            if arguments[:1] == ("search",):
+                output = f"{arguments[-1]}\n"
+            elif arguments[:1] == ("getwindowpid",):
+                output = f"{arguments[1]}\n"
+            elif arguments[:2] == ("getwindowgeometry", "--shell"):
+                output = "WIDTH=640\nHEIGHT=480\n"
+            else:
+                output = ""
+            return SimpleNamespace(returncode=0, stdout=output)
+
+        run.side_effect = result_for_command
+
+        with self.assertRaisesRegex(RuntimeError, "Multiple XFCE password dialogs"):
+            PcRemoteHandler.focus_xfce_auth_dialog("/usr/bin/xdotool")
+
+        self.assertNotIn(
+            "windowfocus",
+            [call.args[0][1] for call in run.call_args_list],
+        )
+
+    @patch("pc_remote.os.readlink", return_value="/usr/bin/xfce4-screensaver")
+    @patch("pc_remote.shutil.which", return_value="/usr/bin/xfce4-screensaver")
+    @patch("pc_remote.subprocess.run")
+    def test_focuses_visible_xfce_lock_window(self, run, _which, _readlink):
+        def result_for_command(command, **_kwargs):
+            arguments = tuple(command[1:])
+            if arguments[:1] == ("search",):
+                output = "12345\n12346\n"
+            elif arguments == ("getwindowpid", "12345"):
+                output = "3231\n"
+            elif arguments == ("getwindowpid", "12346"):
+                output = "3231\n"
+            elif arguments == ("getwindowgeometry", "--shell", "12345"):
+                output = "WINDOW=12345\nX=-100\nY=-100\nWIDTH=10\nHEIGHT=10\n"
+            elif arguments == ("getwindowgeometry", "--shell", "12346"):
+                output = "WINDOW=12346\nX=0\nY=0\nWIDTH=1920\nHEIGHT=1080\n"
+            elif arguments == ("getwindowfocus",):
+                output = "12346\n"
+            else:
+                output = ""
+            return SimpleNamespace(returncode=0, stdout=output)
+
+        run.side_effect = result_for_command
+
+        result = PcRemoteHandler.focus_xfce_screensaver("/usr/bin/xdotool")
+
+        self.assertEqual(result, ("12346", "3231"))
+        self.assertEqual(
+            run.call_args_list[0].args[0],
+            [
+                "/usr/bin/xdotool", "search", "--onlyvisible",
+                "--name", "xfce4-screensaver",
+            ],
+        )
+        self.assertEqual(
+            run.call_args_list[-2].args[0],
+            ["/usr/bin/xdotool", "windowfocus", "12346"],
+        )
+        self.assertEqual(
+            run.call_args_list[-1].args[0],
+            ["/usr/bin/xdotool", "getwindowfocus"],
+        )
+
+    @patch("pc_remote.subprocess.run")
+    @patch("pc_remote.shutil.which", return_value="/usr/bin/xfce4-screensaver-command")
+    def test_xfce_active_screensaver_counts_as_locked(self, _which, run):
+        run.return_value = SimpleNamespace(stdout="The screensaver is active\n")
+        handler = SimpleNamespace(
+            session_property=lambda _session, _property: "no",
+        )
+
+        self.assertTrue(PcRemoteHandler.session_is_locked(handler, "2"))
+        self.assertEqual(
+            run.call_args.args[0],
+            ["/usr/bin/xfce4-screensaver-command", "--query"],
+        )
+
+    @patch("pc_remote.subprocess.run")
+    @patch("pc_remote.shutil.which", side_effect=lambda name: {
+        "xset": "/usr/bin/xset",
+        "xdotool": "/usr/bin/xdotool",
+    }.get(name))
+    @patch.object(PcRemoteHandler, "active_desktop_session")
+    @patch.object(PcRemoteHandler, "focus_xfce_screensaver")
+    @patch.object(PcRemoteHandler, "focus_xfce_auth_dialog")
+    def test_wake_only_awakes_display_without_sending_input(
+            self, auth_focus, surface_focus, session, _which, run):
+
+        message = PcRemoteHandler.perform_action({"action": "wake"})
+
+        self.assertEqual(
+            message,
+            "PC display awakened. Enter the Linux password at the PC to unlock.",
+        )
+        self.assertEqual(
+            [call.args[0] for call in run.call_args_list],
+            [
+                ["/usr/bin/xset", "dpms", "force", "on"],
+                ["/usr/bin/xdotool", "key", "--clearmodifiers", "Shift_L"],
+            ],
+        )
+        self.assertEqual(
+            run.call_args_list[1].kwargs,
+            {"check": True, "capture_output": True, "timeout": 5},
+        )
+        self.assertEqual(
+            run.call_args_list[0].args[0],
+            ["/usr/bin/xset", "dpms", "force", "on"],
+        )
+        session.assert_not_called()
+        surface_focus.assert_not_called()
+        auth_focus.assert_not_called()
+
+    @patch("pc_remote.subprocess.run")
+    @patch("pc_remote.pathlib.Path.exists", return_value=True)
+    @patch("pc_remote.shutil.which", side_effect=lambda name: {
+        "ip": "/usr/sbin/ip",
+        "nmcli": "/usr/bin/nmcli",
+    }.get(name))
+    def test_wake_info_uses_active_wifi_route_and_broadcast(
+            self, _which, _exists, run):
+        run.side_effect = [
+            SimpleNamespace(stdout='[{"dev":"wlan0"}]'),
+            SimpleNamespace(stdout='[{"address":"08:91:52:a7:55:b5"}]'),
+            SimpleNamespace(stdout=(
+                '[{"addr_info":[{"local":"192.168.40.63",'
+                '"broadcast":"192.168.41.255"}]}]'
+            )),
+            SimpleNamespace(stdout="UT1\n"),
+            SimpleNamespace(stdout="0x8\n"),
+        ]
+
+        result = PcRemoteHandler.get_wake_on_lan_config()
+
+        self.assertEqual(result, {
+            "interface": "wlan0",
+            "mac": "08:91:52:a7:55:b5",
+            "broadcast": "192.168.41.255",
+        })
+        self.assertEqual(
+            [call.args[0] for call in run.call_args_list],
+            [
+                ["/usr/sbin/ip", "-j", "-4", "route", "show", "default"],
+                ["/usr/sbin/ip", "-j", "link", "show", "dev", "wlan0"],
+                ["/usr/sbin/ip", "-j", "-4", "address", "show", "dev", "wlan0"],
+                ["/usr/bin/nmcli", "-g", "GENERAL.CONNECTION", "device", "show",
+                 "wlan0"],
+                ["/usr/bin/nmcli", "-g", "802-11-wireless.wake-on-wlan",
+                 "connection", "show", "UT1"],
+            ],
+        )
+
+    @patch("pc_remote.subprocess.run")
+    @patch("pc_remote.shutil.which", return_value="/usr/bin/xfce4-screensaver-command")
+    def test_unlock_rejects_inactive_xfce_screensaver(self, _which, run):
+        run.return_value = SimpleNamespace(stdout="The screensaver is inactive\n")
+        handler = SimpleNamespace(
+            server=SimpleNamespace(
+                unlock_lock=threading.Lock(),
+                unlock_failures={},
+            ),
+            client_address=("127.0.0.1", 1234),
+            active_desktop_session=lambda: "2",
+            session_property=lambda _session, key: (
+                "x11" if key == "Type" else "no"
+            ),
+        )
+        handler.session_is_locked = lambda session: (
+            PcRemoteHandler.session_is_locked(handler, session)
+        )
+
+        with self.assertRaisesRegex(RuntimeError, "Lock the PC first"):
+            PcRemoteHandler.perform_unlock(handler, {"password": "test-password"})
+
+        self.assertEqual(run.call_count, 1)
+
+    @patch("pc_remote.subprocess.run")
+    def test_poweroff_queues_systemd_action(self, run):
+        result = PcRemoteHandler.perform_action({"action": "poweroff"})
+        self.assertEqual(result, "PC poweroff was queued with systemd.")
+        self.assertEqual(
+            run.call_args.args[0],
+            ["systemctl", "--no-block", "poweroff"],
+        )
+
+    @patch("pc_remote.subprocess.run")
+    def test_hibernate_queues_systemd_action(self, run):
+        result = PcRemoteHandler.perform_action({"action": "hibernate"})
+        self.assertEqual(result, "PC hibernate was queued with systemd.")
+        self.assertEqual(
+            run.call_args.args[0],
+            ["systemctl", "--no-block", "hibernate"],
+        )
+
+    def test_password_change_uses_current_and_confirmation_prompts(self):
+        fake_passwd = self.root / "passwd"
+        fake_passwd.write_text(
+            "#!/bin/sh\n"
+            "printf 'Current password: '\n"
+            "IFS= read -r current\n"
+            "[ \"$current\" = 'old-pass' ] || exit 1\n"
+            "printf 'New password: '\n"
+            "IFS= read -r new\n"
+            "printf 'Retype new password: '\n"
+            "IFS= read -r confirmation\n"
+            "[ \"$new\" = \"$confirmation\" ] || exit 1\n",
+            encoding="utf-8",
+        )
+        fake_passwd.chmod(0o755)
+        request = {
+            "current_password": "old-pass",
+            "new_password": "new-pass",
+            "confirm_password": "new-pass",
+        }
+
+        with patch("pc_remote.shutil.which", return_value=str(fake_passwd)):
+            result = PcRemoteHandler.change_account_password(request)
+
+        self.assertIn("changed", result)
+        self.assertEqual(request, {
+            "current_password": "",
+            "new_password": "",
+            "confirm_password": "",
+        })
+
+    def test_password_change_stops_if_linux_requests_confirmation_again(self):
+        fake_passwd = self.root / "passwd"
+        fake_passwd.write_text(
+            "#!/bin/sh\n"
+            "printf 'Current password: '\n"
+            "IFS= read -r current\n"
+            "printf 'New password: '\n"
+            "IFS= read -r new\n"
+            "printf 'Retype new password: '\n"
+            "IFS= read -r confirmation\n"
+            "printf 'Retype new password: '\n"
+            "IFS= read -r retry\n",
+            encoding="utf-8",
+        )
+        fake_passwd.chmod(0o755)
+        request = {
+            "current_password": "old-pass",
+            "new_password": "new-pass",
+            "confirm_password": "new-pass",
+        }
+
+        with patch("pc_remote.shutil.which", return_value=str(fake_passwd)):
+            with self.assertRaisesRegex(RuntimeError, "confirm the new password again"):
+                PcRemoteHandler.change_account_password(request)
+
+        self.assertEqual(request, {
+            "current_password": "",
+            "new_password": "",
+            "confirm_password": "",
+        })
 
 
 if __name__ == "__main__":

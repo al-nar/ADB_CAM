@@ -300,7 +300,7 @@ public final class MirrorService extends Service {
             Surface inputSurface = encoder.createInputSurface();
             encoder.start();
             virtualDisplay = projection.createVirtualDisplay(
-                    "CAM_REC Direct Mirror", width, height, metrics.densityDpi,
+                    "AL-LINK Direct Mirror", width, height, metrics.densityDpi,
                     DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
                     inputSurface, null, null
             );
@@ -445,7 +445,7 @@ public final class MirrorService extends Service {
                 }
                 if ("ERR PROTOCOL".equals(acknowledgement)) {
                     throw new PairingException(
-                            "This port is not a compatible CAM_REC mirror receiver. Check the port."
+                            "This port is not a compatible AL-LINK mirror receiver. Check the port."
                     );
                 }
                 if (acknowledgement.startsWith("HTTP/")) {

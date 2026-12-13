@@ -173,7 +173,7 @@ class ControlPanel:
         self.app_metadata_cache = {}
         self.screen_preview_bounds = (0, 0, 240, 400)
         self.screen_preview_image = None
-        root.title("CAM_REC Phone Controls" if WINDOWS else "CAM_REC controls")
+        root.title("AL-LINK Phone Controls" if WINDOWS else "AL-LINK controls")
         root.resizable(True, True)
 
         shell = tk.Frame(root)
@@ -202,7 +202,7 @@ class ControlPanel:
 
         tk.Label(
             self.content,
-            text="CAM_REC Phone Controls" if WINDOWS else "CAM_REC controls",
+            text="AL-LINK Phone Controls" if WINDOWS else "AL-LINK controls",
             font=("Sans", 16, "bold"),
         ).pack(
             anchor="w", padx=16, pady=(14, 2)
@@ -531,7 +531,7 @@ class ControlPanel:
                 state = json.load(state_file)
         except (OSError, json.JSONDecodeError) as error:
             messagebox.showwarning(
-                "CAM_REC controls",
+                "AL-LINK controls",
                 f"Could not load saved favorites/history:\n{error}",
                 parent=self.root,
             )
@@ -550,7 +550,7 @@ class ControlPanel:
             temporary_path.replace(STATE_FILE)
         except OSError as error:
             messagebox.showerror(
-                "CAM_REC controls",
+                "AL-LINK controls",
                 f"Could not save favorites/history:\n{error}",
                 parent=self.root,
             )
@@ -848,11 +848,11 @@ class ControlPanel:
     def run_action(self, command):
         try:
             if WINDOWS:
-                raise OSError("Recording controls are available from the CAM_REC app.")
+                raise OSError("Recording controls are available from the AL-LINK app.")
             launch_detached([str(SCRIPT), *command])
         except OSError as error:
             messagebox.showerror(
-                "CAM_REC controls",
+                "AL-LINK controls",
                 f"Could not run {command[0]}:\n{error}",
                 parent=self.root,
             )

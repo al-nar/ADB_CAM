@@ -1,4 +1,4 @@
-# CAM_REC
+# AL-LINK
 
 A cross-platform desktop suite for recording your screen and mirroring or
 controlling an Android phone.
@@ -39,8 +39,8 @@ This optional path does not use ADB. The Android companion APK is included in
 the checkout; run `bash install.sh` to install the receiver and APK. Rebuild
 the APK with `android/build-apk.sh` only when changing Android app source. Run
 `adb-cam mirror`; it prints the computer IP address, receiver port, a
-one-time six-digit PIN, and an APK download URL. Install **CAM_REC Direct
-Mirror**, enter the printed IP, port, and PIN, then tap **Connect in standby**.
+one-time six-digit PIN, and an APK download URL. Install **AL-LINK**, enter the
+printed IP, port, and PIN, then tap **Connect in standby**.
 Use the mirror port (`28743`) in the app; standby pairing automatically uses
 port `28745`.
 The phone remains connected without sharing its display; tap **Start mirroring**
@@ -54,7 +54,7 @@ running during the session.
 
 On Linux, to browse and transfer shared phone files without ADB, tap **Choose
 shared files folder** in the Android app and select a folder, then connect in
-standby. Open **CAM_REC Phone Files** or run `adb-cam files`. The file browser
+standby. Open **AL-LINK Phone Files** or run `adb-cam files`. The file browser
 supports listing, download/upload, rename, delete, new folders, copy, and move.
 Allow inbound TCP ports `28745` and `28747` from the phone; port `28747` is used
 for file data. Android grants access only to the selected folder and its
@@ -74,8 +74,8 @@ build over the pinned TLS connection, launching visible apps, requesting
 ordinary app uninstall through Android's confirmation screen, granting a shared
 folder, opening the existing screen-sharing controls, and viewing basic device
 diagnostics. App launch and uninstall lists are searchable; hide apps from the
-CAM_REC list and restore them later with **Show hidden apps**. Hiding only
-affects CAM_REC's list and does not change the phone launcher. APK installation
+AL-LINK list and restore them later with **Show hidden apps**. Hiding only
+affects AL-LINK's list and does not change the phone launcher. APK installation
 and uninstall remain subject to Android's
 per-app install permission and system confirmation; protected/system apps
 cannot be removed this way. Screen sharing uses Android's MediaProjection
@@ -83,7 +83,7 @@ approval. These app-level tools do not provide a shell, unrestricted system
 logs, or Canta/Shizuku privileges.
 
 Android Studio's built-in device selector and debugger still require an
-authorized ADB connection (USB debugging or Wireless debugging). CAM_REC's
+authorized ADB connection (USB debugging or Wireless debugging). AL-LINK's
 no-ADB connection cannot register as an Android Studio device. The optional
 desktop ADB mode remains available for IDE discovery and debugging.
 
@@ -102,22 +102,30 @@ view, landscape full-screen, touch, navigation, and typing. Apps lists and
 launches installed desktop apps and can request graceful closure of open
 windows. Power can lock, wake, or request a one-time phone unlock of a locked
 Linux X11 session; Linux verifies the password. The password is sent only over
-the pinned TLS connection, never saved by CAM_REC, and failed attempts are
+the pinned TLS connection, never saved by AL-LINK, and failed attempts are
 rate-limited. Screen unlock requires the normal Linux authentication prompt.
-Power can also suspend, reboot, and open a PC terminal running `passwd`; enter
+Power can also suspend, reboot, power off, and open a PC terminal running `passwd`; enter
 the current and new password in that terminal if using an older phone app. The
 phone's **Change password** flow asks for the current password, new password,
 and confirmation in sequence, like `passwd`; it sends them over the pinned TLS
 connection, and the PC runs `passwd` to verify the current password and apply
 Linux password policy. The entries are cleared after submission and are not
-saved.
+saved. Unlock wakes the display and opens the lock-screen password prompt
+before sending the password once.
 Apps provides fixed system,
-disk, network, and CAM_REC diagnostics; it does not accept arbitrary commands.
-Wake-on-LAN is not available yet. **Wake screen** can turn on an awake PC's
-display; it cannot wake a PC that is sleeping or powered off.
+disk, network, and AL-LINK diagnostics; it does not accept arbitrary commands.
+**Wake PC** wakes the display while the PC is running and sends a same-LAN
+Wake-on-LAN magic packet if the PC remote service cannot be reached. Use
+**Sleep** or **Hibernate** in AL-LINK to cache the PC's Wi-Fi wake details
+before entering that power state. The PC's Wi-Fi adapter and NetworkManager
+profile must support and enable magic-packet wake; the phone must be on the
+same local network. Hibernation wake depends on firmware support and is not
+guaranteed.
+Wake packets do not travel over Tailscale by themselves; remote wake requires
+an always-on device on the PC's LAN to relay them.
 
 On Linux X11, the Screen tab provides a view-only live PC desktop monitor. Start the
-CAM_REC mirror receiver, copy its printed SHA-256 TLS certificate fingerprint
+AL-LINK mirror receiver, copy its printed SHA-256 TLS certificate fingerprint
 into Screen, verify the SHA-256 fingerprint, and enter the PC remote PIN.
 Both PC PINs persist across receiver restarts in owner-only config files.
 Android encrypts saved PINs with Keystore. The PC screen is monitoring-only:
@@ -146,7 +154,7 @@ The Screen tab also has a one-time **Find PC location** action. It requests a
 fix from the Linux GeoClue service only when tapped, displays coordinates and
 reported accuracy, and does not track the PC in the background. Location
 services, providers, and any required permission must be configured on the PC.
-CAM_REC then asks Android's system geocoder to resolve the coordinates to an
+AL-LINK then asks Android's system geocoder to resolve the coordinates to an
 address on the phone; the system geocoder may use its configured network provider.
 The location result also displays a Google Maps view with Road, Satellite,
 Terrain, and Hybrid options, plus an **Open in Google Maps** fallback. Loading
@@ -170,7 +178,7 @@ zoom, drag-to-pan, and orientation behavior as the PC screen view. Use
 This preview is separate from the phone-camera feed used by the PC recorder.
 The Apps tab's Linux application list can be searched by app name or ID. Hide
 individual entries from the list and use **Show hidden apps** to restore them;
-this only changes CAM_REC's list on this phone.
+this only changes AL-LINK's list on this phone.
 Password changes run `passwd` on the PC and require the current Linux password.
 Lock, sleep, and reboot require confirmation.
 Desktop GUI windows and the Android app show the small `@al-bert` brand mark at
@@ -179,7 +187,7 @@ the bottom-right corner.
 For the Linux desktop recorder to use the phone camera without ADB, grant
 Camera permission in the phone app and enable **desktop camera requests** before
 connecting in standby. With `CAM_TAKEOVER=1`, the recorder automatically
-selects the only available phone camera source; when both ADB and CAM_REC
+selects the only available phone camera source; when both ADB and AL-LINK
 connections are available, choose the source in the recorder dialog. The
 phone opens a back camera stream only after the desktop requests it. Android
 shows its camera privacy indicator and a persistent **Stop camera**
@@ -240,7 +248,7 @@ nc -vz PHONE_REACHABLE_COMPUTER_IP 28745
 nc -vz PHONE_REACHABLE_COMPUTER_IP 28748
 ```
 
-Port `28746` is opened by the Linux recorder only while a CAM_REC phone camera
+Port `28746` is opened by the Linux recorder only while an AL-LINK phone camera
 stream is active; it will not appear in the listener check above beforehand.
 Ports `28747` and `28748` are used for phone file transfers and secure PC
 screen control, respectively.
@@ -294,7 +302,7 @@ commands in its terminal, but does not provide Android Studio's device manager.
 The mirror itself does not use ADB. Keep `adb-cam mirror` running during the
 session; press Ctrl+C to stop the receiver.
 
-### Starting and stopping CAM_REC services
+### Starting and stopping AL-LINK services
 
 The mirror receiver can run as a desktop user service instead of staying tied
 to a terminal. On Linux, run `adb-cam service install` once from a desktop
@@ -326,7 +334,7 @@ fullscreen layout. When stopping, choose **Stop and save**, **Discard**, or
 destination.
 
 Phone navigation and keyboard control use a separate Android Accessibility
-service. Enable or disable **CAM_REC phone controls** in Android **Settings >
+service. Enable or disable **AL-LINK phone controls** in Android **Settings >
 Accessibility** (the app's **Enable/Manage phone controls** button opens those
 settings). This service is independent of screen sharing; disabling it does
 not stop the video session.
@@ -355,8 +363,8 @@ Control it with `record-toggle start`, `record-toggle pause`, and
 `record-toggle stop`; the stop command saves the recording and exits the
 worker. On Windows, use the same commands with `record-toggle.exe`. To install
 the Android companion APK from a computer with an authorized USB/ADB
-connection, run `adb install -r direct-mirror.apk`; open **CAM_REC Direct
-Mirror** from the phone's app launcher afterward.
+connection, run `adb install -r direct-mirror.apk`; open **AL-LINK** from the
+phone's app launcher afterward.
 
 The companion supports Android 10 (API 29) and newer. It mirrors screen video
 in a movable, resizable desktop window that fits the full phone display. Click
@@ -405,9 +413,9 @@ tree. Screen video is shared separately after Android's explicit approval.
 Android still requires the separate,
 per-session screen-sharing approval. The persistent Android notification has
 a Stop action. Closing or swiping away the setup Activity does not stop the
-foreground mirror service. While mirroring, CAM_REC holds CPU and Wi-Fi wake
+foreground mirror service. While mirroring, AL-LINK holds CPU and Wi-Fi wake
 locks so streaming can continue with the display locked; this uses battery.
-For long sessions, allow CAM_REC background activity/autostart and set its
+For long sessions, allow AL-LINK background activity/autostart and set its
 battery use to Unrestricted if your phone provides those settings. The optional
 **Keep phone screen awake** keeps the display on and uses more power. Android
 encrypts saved pairing PINs with Keystore. If network drops, it retries with
@@ -438,7 +446,7 @@ Stop any active recording, then run the installed uninstaller:
 "${XDG_DATA_HOME:-$HOME/.local/share}/cam-rec/uninstall.sh"
 ```
 
-It removes CAM_REC's installed commands, scripts, desktop entry, and matching
+It removes AL-LINK's installed commands, scripts, desktop entry, and matching
 XFCE shortcuts. It does not remove recordings, dependencies, or unrelated
 shortcuts. You can then remove the cloned `ADB_CAM` directory if you no longer
 need the source checkout.
@@ -473,17 +481,17 @@ On XFCE, installation configures `Ctrl+Shift+R` to start recording when
 installed from an XFCE terminal. If the shortcut could not be configured
 during installation, open an XFCE terminal and run
 `cam-rec-setup-shortcut`. You can always start recording with
-`record-toggle start`. Open **CAM_REC Phone Mirror** from the applications
+`record-toggle start`. Open **AL-LINK Phone Mirror** from the applications
 menu to mirror the phone. The package does not install Tailscale or install
 the companion app onto a connected phone.
 
-On Windows, run `CAM_REC-Windows-Setup-x64.exe` and use the Start menu
-shortcuts for **CAM_REC Screen Recorder**, **CAM_REC Phone Mirror**, and
-**CAM_REC Phone Controls**. Install FFmpeg separately with `gdigrab` and
+On Windows, run `AL-LINK-Windows-Setup-x64.exe` and use the Start menu
+shortcuts for **AL-LINK Screen Recorder**, **AL-LINK Phone Mirror**, and
+**AL-LINK Phone Controls**. Install FFmpeg separately with `gdigrab` and
 `libx264` support and add it to `PATH` for PC recording and phone MP4 recording.
 Open a new PowerShell window and run `camrec mirror` to start the receiver, or
 `camrec controls` to open the ADB tools. The installer includes ADB and
-scrcpy; authorize the phone before using ADB-based actions. The **CAM_REC Phone
+scrcpy; authorize the phone before using ADB-based actions. The **AL-LINK Phone
 Mirror** window displays all detected IPv4 addresses, the mirror port
 (`28743`), standby port (`28745`), and the current pairing PIN. On computers
 with multiple adapters, choose an APK download URL whose IP is reachable from
@@ -493,7 +501,7 @@ the NAT-only address.
 The installer selects a Windows Firewall task by default; accept its UAC
 prompt to allow inbound TCP ports `28743`, `28745`, and `28747` from the local
 subnet and Tailscale range. Uncheck the task to skip the rule. The installer
-removes its rule when CAM_REC is uninstalled. The current Windows receiver
+removes its rule when AL-LINK is uninstalled. The current Windows receiver
 does not yet provide the shared-file transfer service on port `28747`.
 
 The desktop installers package executables rather than readable `.py` files,
@@ -502,7 +510,7 @@ guarantee of source confidentiality; use a private repository and share only
 with trusted testers.
 
 To uninstall on Windows, open **Settings > Apps > Installed apps**, select
-**CAM_REC Screen Recorder**, and choose **Uninstall**. This does not delete
+**AL-LINK Desktop Suite**, and choose **Uninstall**. This does not delete
 recordings or FFmpeg.
 
 For WSL, install a Linux distribution with WSLg, then inside that distribution
@@ -551,7 +559,7 @@ Power asks for confirmation because it can lock or wake the screen.
 If the phone is locked, unlock it directly on the phone with its normal
 PIN/password or biometrics, then press **Refresh phones**. The **Wake screen
 (unlock on phone)** button can wake a sleeping display but does not bypass its
-lock. CAM_REC does not ask for or send lock-screen credentials.
+lock. AL-LINK does not ask for or send phone lock-screen credentials.
 
 Phone actions include refreshing the phone-screen preview and tapping or
 dragging on it to send a tap/swipe, scrolling, browsing phone and computer
@@ -605,8 +613,8 @@ desktop session. FFmpeg must include its `x11grab` input and `libx264` encoder.
 The circle and fullscreen camera windows also require PyGObject, GTK 3, and
 GStreamer with V4L2 support. The installer checks these requirements and reports
 common package names when something is missing. Phone-camera features can use
-Android Debug Bridge (`adb`) and `scrcpy`, a CAM_REC standby connection, or a
-camera stream URL. The CAM_REC stream source
+Android Debug Bridge (`adb`) and `scrcpy`, an AL-LINK standby connection, or a
+camera stream URL. The AL-LINK stream source
 is supported by the Linux recorder and requires the Linux mirror receiver to
 be running. In the phone app, grant Camera permission and enable **desktop
 camera requests** before connecting in standby. With one available phone and
@@ -619,7 +627,7 @@ streaming to a virtual camera may require `v4l2loopback`. Some optional dialogs 
 
 ## Behavior and Disclaimer
 
-CAM_REC is provided for educational, development, and other lawful purposes.
+AL-LINK is provided for educational, development, and other lawful purposes.
 Use it only on computers, phones, accounts, networks, and recordings that you
 own or are explicitly authorized to access and control. Obtain informed
 permission from everyone whose voice, image, screen, or other personal
@@ -632,7 +640,7 @@ chooses a connected, authorized device and clicks an action. Installing,
 uninstalling, force-stopping, or opening apps; sending text or clipboard
 contents; transferring or opening files; changing device settings; rebooting;
 and capturing the phone screen can alter or expose data. Check the selected
-device, destination, and intended effect before confirming. CAM_REC does not
+device, destination, and intended effect before confirming. AL-LINK does not
 capture or log computer keystrokes.
 
 You are responsible for complying with the laws and rules that apply where
@@ -652,16 +660,16 @@ of the software. Nothing in this notice excludes or limits liability where
 such exclusion or limitation is prohibited by law. This disclaimer is not
 legal advice and does not grant permission to access or record anything.
 
-CAM_REC records the screen and audio on the local computer. It contains no Git
+AL-LINK records the screen and audio on the local computer. It contains no Git
 or GitHub integration and does not read Git credentials or push repository
 contents. Optional phone-camera features use ADB, the explicitly enabled
-CAM_REC phone stream, or a user-provided stream address.
+AL-LINK phone stream, or a user-provided stream address.
 
 Camera takeover is enabled by default (`CAM_TAKEOVER=1`): when needed, the
 recorder may close local applications using the selected camera, force-stop
 camera-using apps on an ADB-connected phone, and automatically start a
-previously enabled CAM_REC phone camera stream. Android still requires the
-phone user's Camera permission and explicit CAM_REC opt-in. Set
+previously enabled AL-LINK phone camera stream. Android still requires the
+phone user's Camera permission and explicit AL-LINK opt-in. Set
 `CAM_TAKEOVER=0` to disable automatic takeover. Phone auto-rotation can be changed during recording and is
 restored when recording stops; set `PHONE_AUTOROTATE=0` to disable that
 behavior. Review the scripts before use and only record people or content

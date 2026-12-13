@@ -6,7 +6,7 @@ BIN_DIR="$HOME/.local/bin"
 DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/cam-rec"
 
 if [[ "$(uname -s)" != Linux ]]; then
-    printf 'CAM_REC currently supports Linux only.\n' >&2
+    printf 'AL-LINK currently supports Linux only.\n' >&2
     exit 1
 fi
 
@@ -109,7 +109,7 @@ APPLICATIONS_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
 install -d -m 755 "$APPLICATIONS_DIR"
 cat > "$APPLICATIONS_DIR/cam-rec.desktop" <<EOF
 [Desktop Entry]
-Name=CAM_REC
+Name=AL-LINK
 Comment=Record the Linux desktop and optionally show a camera
 Exec=$BIN_DIR/record-toggle start
 Icon=media-record
@@ -145,7 +145,7 @@ EOF
 chmod 755 "$APPLICATIONS_DIR/cam-rec.desktop"
 cat > "$APPLICATIONS_DIR/cam-rec-phone-files.desktop" <<EOF
 [Desktop Entry]
-Name=CAM_REC Phone Files
+Name=AL-LINK Phone Files
 Comment=Browse and transfer files on a connected Android phone
 Exec=$BIN_DIR/adb-cam files
 Icon=system-file-manager

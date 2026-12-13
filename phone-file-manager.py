@@ -25,7 +25,7 @@ def request_receiver(request):
         with connection.makefile("rb") as response:
             line = response.readline(MAX_RESPONSE_SIZE + 1)
     if not line or len(line) > MAX_RESPONSE_SIZE or not line.endswith(b"\n"):
-        raise RuntimeError("The CAM_REC desktop receiver returned an incomplete response.")
+        raise RuntimeError("The AL-LINK desktop receiver returned an incomplete response.")
     result = json.loads(line)
     if not result.get("ok", False):
         raise RuntimeError(result.get("error", "Phone file operation failed."))
@@ -35,7 +35,7 @@ def request_receiver(request):
 class PhoneFileManager:
     def __init__(self, root):
         self.root = root
-        self.root.title("CAM_REC Phone Files")
+        self.root.title("AL-LINK Phone Files")
         self.root.geometry("940x620")
         self.root.minsize(720, 440)
         self.devices = []
@@ -75,7 +75,7 @@ class PhoneFileManager:
         ttk.Button(toolbar, text="Move", command=lambda: self.set_clipboard("move")).pack(side="left", padx=5)
         ttk.Button(toolbar, text="Paste here", command=self.paste).pack(side="left", padx=5)
 
-        self.location = tk.StringVar(value="Connect a phone and grant shared-folder access in CAM_REC.")
+        self.location = tk.StringVar(value="Connect a phone and grant shared-folder access in AL-LINK.")
         ttk.Label(root, textvariable=self.location, padding=(14, 2, 14, 8)).pack(fill="x")
         body = ttk.Frame(root, padding=(12, 0, 12, 8))
         body.pack(fill="both", expand=True)
@@ -105,7 +105,7 @@ class PhoneFileManager:
     def selected_device(self):
         index = self.device_box.current()
         if index < 0 or index >= len(self.devices):
-            raise RuntimeError("Connect a phone with CAM_REC standby first.")
+            raise RuntimeError("Connect a phone with AL-LINK standby first.")
         return self.devices[index]
 
     def current_folder_id(self):
@@ -126,7 +126,7 @@ class PhoneFileManager:
 
     def show_error(self, message):
         self.status.set(message)
-        messagebox.showerror("CAM_REC Phone Files", message, parent=self.root)
+        messagebox.showerror("AL-LINK Phone Files", message, parent=self.root)
 
     def refresh_devices(self):
         def worker():
@@ -148,7 +148,7 @@ class PhoneFileManager:
         ]
         if not devices:
             self.device_choice.set("")
-            self.status.set("No phone connected in CAM_REC standby.")
+            self.status.set("No phone connected in AL-LINK standby.")
             return
         index = min(previous, len(devices) - 1) if previous >= 0 else 0
         self.device_box.current(index)
