@@ -464,14 +464,25 @@ public final class MainActivity extends Activity {
 
         for (int i = 0; i < TAB_LABELS.length; i++) {
             final int tabIndex = i;
-            TextView tab = text(TAB_ICONS[i] + "\n" + TAB_LABELS[i], 10, MUTED, true);
+            String tabText = TAB_ICONS[i] + "\n" + TAB_LABELS[i];
+            android.text.SpannableString styledTab = new android.text.SpannableString(tabText);
+            styledTab.setSpan(
+                    new android.text.style.RelativeSizeSpan(1.3f),
+                    0,
+                    TAB_ICONS[i].length(),
+                    android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+            );
+            TextView tab = text(tabText, 11, MUTED, true);
+            tab.setText(styledTab);
             tab.setGravity(Gravity.CENTER);
             tab.setLineSpacing(0, 0.9f);
-            tab.setPadding(dp(1), dp(4), dp(1), dp(4));
+            tab.setPadding(dp(2), dp(5), dp(2), dp(5));
+            tab.setMinHeight(dp(56));
+            tab.setContentDescription(TAB_LABELS[i] + " tab");
             tab.setBackground(rounded(Color.TRANSPARENT, dp(14), Color.TRANSPARENT));
             tab.setOnClickListener(view -> selectTab(tabIndex));
             tabBar.addView(tab, new LinearLayout.LayoutParams(
-                    0, dp(50), 1f
+                    0, dp(60), 1f
             ));
             tabButtons.add(tab);
         }
