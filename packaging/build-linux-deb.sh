@@ -28,7 +28,9 @@ recorder_files=(
     adb-cam.sh
     circle-cam.py
     phone-camera-bridge.py
+    phone-audio.py
     pc-credentials.py
+    pc_login_service.py
     pc_location.py
     pc_remote.py
     mirror-viewer.py
@@ -142,6 +144,14 @@ are not accessible.
 On Linux X11, the Android Screen tab can view and control the PC desktop over
 TLS on TCP port 28748. Verify the SHA-256 certificate fingerprint printed by
 the receiver on the phone before starting the live view.
+
+For phone sign-in at startup, first run the desktop receiver once, then install
+the restricted LightDM helper with `sudo adb-cam login-service install`.
+The helper uses TCP port 28749 and the existing pinned TLS identity. It only
+accepts requests at the LightDM greeter, limits attempts, and does not save or
+log entered credentials. Allow port 28749 from the phone's network in the
+firewall. Rerun the install command after updating AL-LINK. Remove it with
+`sudo adb-cam login-service uninstall`.
 
 The recorder writes videos under ~/Videos by default.
 EOF

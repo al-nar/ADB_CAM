@@ -65,7 +65,9 @@ files=(
     rec-dialog.py
     circle-cam.py
     phone-camera-bridge.py
+    phone-audio.py
     pc-credentials.py
+    pc_login_service.py
     pc_location.py
     pc_remote.py
     phone-file-manager.py

@@ -104,21 +104,26 @@ public final class MirrorService extends Service {
     }
 
     static void requestStop(Context context) {
-        if (!isSessionActive()) {
+        if (!isSessionActive() || STATE_STOPPING.equals(sessionState)) {
             return;
         }
         setSessionState(STATE_STOPPING, "Stopping screen sharing…");
         MirrorService session = currentSession;
-        if (session != null) {
-            session.notifyReceiverStopped();
-        }
-        context.stopService(new Intent(context, MirrorService.class));
+        Context appContext = context.getApplicationContext();
+        new Thread(() -> {
+            if (session != null) {
+                session.notifyReceiverStopped();
+                session.running = false;
+            }
+            appContext.stopService(new Intent(appContext, MirrorService.class));
+        }, "AL-Link-mirror-stop").start();
     }
 
     static final String EXTRA_HOST = "host";
     static final String EXTRA_PORT = "port";
     static final String EXTRA_PIN = "pin";
     static final String EXTRA_KEEP_AWAKE = "keep_awake";
+    static final String EXTRA_INCLUDE_AUDIO = "include_audio";
     static final String EXTRA_RESULT_CODE = "result_code";
     static final String EXTRA_RESULT_DATA = "result_data";
 
@@ -127,6 +132,7 @@ public final class MirrorService extends Service {
     private volatile Socket pendingSocket;
     private final Object connectionLock = new Object();
     private boolean captureReleased;
+    private boolean includePhoneAudio;
     private MediaProjection projection;
     private VirtualDisplay virtualDisplay;
     private MediaCodec encoder;
@@ -150,12 +156,7 @@ public final class MirrorService extends Service {
     public int onStartCommand(Intent intent, int flags, int startId) {
         currentSession = this;
         if (intent != null && ACTION_STOP.equals(intent.getAction())) {
-            running = false;
-            updateSessionState(STATE_STOPPING, "Stopping screen sharing…");
-            notifyReceiverStopped();
-            disconnectReceiver();
-            stopForeground(STOP_FOREGROUND_REMOVE);
-            stopSelf(startId);
+            requestStop(this);
             return START_NOT_STICKY;
         }
         if (intent == null) {
@@ -165,10 +166,11 @@ public final class MirrorService extends Service {
             return START_NOT_STICKY;
         }
 
+        includePhoneAudio = intent.getBooleanExtra(EXTRA_INCLUDE_AUDIO, false);
         updateSessionState(STATE_STARTING, "Starting screen sharing…");
         try {
             int foregroundTypes = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+            if (includePhoneAudio && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
                     && checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
                             == android.content.pm.PackageManager.PERMISSION_GRANTED) {
                 foregroundTypes |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
@@ -488,7 +490,7 @@ public final class MirrorService extends Service {
     }
 
     private synchronized void startAudioCapture() {
-        if (audioRunning) {
+        if (audioRunning || !includePhoneAudio) {
             return;
         }
         if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)

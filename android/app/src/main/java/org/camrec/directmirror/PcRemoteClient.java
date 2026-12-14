@@ -45,6 +45,8 @@ import javax.net.ssl.TrustManager;
 import javax.net.ssl.X509TrustManager;
 
 final class PcRemoteClient {
+    private static final int REMOTE_PORT = 28748;
+    private static final int LOGIN_PORT = 28749;
     private static final ConcurrentMap<String, String> FINGERPRINT_ALIASES =
             new ConcurrentHashMap<>();
 
@@ -230,6 +232,24 @@ final class PcRemoteClient {
         }
     }
 
+    static String loginAtLightdm(
+            String host, String fingerprint, String pin, String username, char[] password
+    ) throws Exception {
+        JSONObject request = new JSONObject();
+        try {
+            request.put("username", username);
+            request.put("password", new String(password));
+            return sendJson(
+                    host, fingerprint, pin, "/v1/login", request,
+                    (int) TimeUnit.SECONDS.toMillis(35), LOGIN_PORT
+            ).optString("message", "Login request sent to LightDM.");
+        } finally {
+            Arrays.fill(password, '\0');
+            request.remove("username");
+            request.remove("password");
+        }
+    }
+
     static String changePcPassword(
             String host,
             String fingerprint,
@@ -320,8 +340,13 @@ final class PcRemoteClient {
         }
     }
 
-    static JSONObject getApps(String host, String fingerprint, String pin) throws Exception {
-        HttpsURLConnection connection = open(host, fingerprint, pin, "/v1/apps");
+    static JSONObject getApps(
+            String host, String fingerprint, String pin, String query
+    ) throws Exception {
+        String encodedQuery = URLEncoder.encode(query, StandardCharsets.UTF_8);
+        HttpsURLConnection connection = open(
+                host, fingerprint, pin, "/v1/apps?q=" + encodedQuery
+        );
         try {
             connection.setRequestMethod("GET");
             int status = connection.getResponseCode();
@@ -381,7 +406,23 @@ final class PcRemoteClient {
     ) throws Exception {
         String query = "?path=" + URLEncoder.encode(path, "UTF-8")
                 + "&offset=" + offset;
-        HttpsURLConnection connection = open(host, fingerprint, pin, "/v1/files" + query);
+        return getPcFileListing(host, fingerprint, pin, "/v1/files" + query);
+    }
+
+    static JSONObject searchPcFiles(
+            String host, String fingerprint, String pin, String query, int offset
+    ) throws Exception {
+        String encodedQuery = "?q=" + URLEncoder.encode(query, "UTF-8")
+                + "&offset=" + offset;
+        return getPcFileListing(
+                host, fingerprint, pin, "/v1/files/search" + encodedQuery
+        );
+    }
+
+    private static JSONObject getPcFileListing(
+            String host, String fingerprint, String pin, String path
+    ) throws Exception {
+        HttpsURLConnection connection = open(host, fingerprint, pin, path);
         try {
             connection.setRequestMethod("GET");
             connection.setReadTimeout((int) TimeUnit.SECONDS.toMillis(30));
@@ -614,6 +655,17 @@ final class PcRemoteClient {
                 : message;
     }
 
+    static String loginUserMessage(Exception error) {
+        if (error instanceof ConnectException || error instanceof UnknownHostException) {
+            return "Can't reach the startup-login service. Check that it is installed "
+                    + "and TCP port 28749 is allowed through the PC firewall.";
+        }
+        if (error instanceof SocketTimeoutException) {
+            return "The PC login screen did not respond in time. Check the PC and try again.";
+        }
+        return userMessage(error);
+    }
+
     static boolean isRetryable(Exception error) {
         if (error instanceof ConnectException || error instanceof SocketTimeoutException
                 || error instanceof UnknownHostException) {
@@ -645,7 +697,19 @@ final class PcRemoteClient {
             JSONObject request,
             int readTimeoutMillis
     ) throws Exception {
-        HttpsURLConnection connection = open(host, fingerprint, pin, path);
+        return sendJson(host, fingerprint, pin, path, request, readTimeoutMillis, REMOTE_PORT);
+    }
+
+    private static JSONObject sendJson(
+            String host,
+            String fingerprint,
+            String pin,
+            String path,
+            JSONObject request,
+            int readTimeoutMillis,
+            int port
+    ) throws Exception {
+        HttpsURLConnection connection = open(host, fingerprint, pin, path, port);
         connection.setReadTimeout(readTimeoutMillis);
         try {
             byte[] body = request.toString().getBytes(StandardCharsets.UTF_8);
@@ -685,9 +749,15 @@ final class PcRemoteClient {
     private static HttpsURLConnection open(
             String host, String fingerprint, String pin, String path
     ) throws Exception {
+        return open(host, fingerprint, pin, path, REMOTE_PORT);
+    }
+
+    private static HttpsURLConnection open(
+            String host, String fingerprint, String pin, String path, int port
+    ) throws Exception {
         String normalized = normalizeFingerprint(fingerprint);
         if (normalized.matches("[a-z]{5}")) {
-            normalized = resolveFingerprintAlias(host, normalized, pin);
+            normalized = resolveFingerprintAlias(host, normalized, pin, port);
         }
         if (!normalized.matches("[0-9a-f]{64}")) {
             throw new IllegalArgumentException(
@@ -700,7 +770,7 @@ final class PcRemoteClient {
         SSLContext context = SSLContext.getInstance("TLS");
         context.init(null, new TrustManager[]{new FingerprintTrustManager(normalized)}, null);
         HttpsURLConnection connection = (HttpsURLConnection)
-                new URL("https://" + host + ":28748" + path).openConnection();
+                new URL("https://" + host + ":" + port + path).openConnection();
         connection.setSSLSocketFactory(context.getSocketFactory());
         connection.setHostnameVerifier(new PinnedHostnameVerifier());
         connection.setConnectTimeout((int) TimeUnit.SECONDS.toMillis(5));
@@ -711,7 +781,7 @@ final class PcRemoteClient {
     }
 
     private static String resolveFingerprintAlias(
-            String host, String alias, String pin
+            String host, String alias, String pin, int port
     ) throws Exception {
         if (!pin.matches("[0-9]{6}")) {
             throw new IllegalArgumentException("Enter the six-digit PC remote session PIN.");
@@ -745,7 +815,7 @@ final class PcRemoteClient {
         }}, null);
 
         HttpsURLConnection connection = (HttpsURLConnection) new URL(
-                "https://" + host + ":28748/v1/fingerprint/" + alias
+                "https://" + host + ":" + port + "/v1/fingerprint/" + alias
         ).openConnection();
         connection.setSSLSocketFactory(context.getSocketFactory());
         connection.setHostnameVerifier((ignoredHost, session) -> true);

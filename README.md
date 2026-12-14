@@ -3,6 +3,9 @@
 A cross-platform desktop suite for recording your screen and mirroring or
 controlling an Android phone.
 
+For component architecture, communication flows, UI wireframes, and a
+developer-oriented change guide, see [docs/DEVELOPER_GUIDE.md](docs/DEVELOPER_GUIDE.md).
+
 ## Supported Systems
 
 Linux recording supports desktops running an X11 session. It works with XFCE
@@ -104,6 +107,19 @@ windows. Power can lock, wake, or request a one-time phone unlock of a locked
 Linux X11 session; Linux verifies the password. The password is sent only over
 the pinned TLS connection, never saved by AL-LINK, and failed attempts are
 rate-limited. Screen unlock requires the normal Linux authentication prompt.
+For signing in after startup, AL-LINK can submit a username and password to
+the normal LightDM X11 login screen from the phone. This requires an administrator
+to install the separate, restricted boot service with
+`sudo adb-cam login-service install` after starting the desktop receiver once.
+The phone must use the existing PC fingerprint and remote PIN, and the PC
+firewall must allow inbound TCP port `28749` from the phone's network. The
+service works only at the LightDM greeter, checks credentials through the normal
+login screen, limits attempts, and does not store or log the entered credentials.
+It does not show the greeter on the phone or support Wayland greeters or other
+display managers.
+Rerun the install command after updating AL-LINK. Check it with
+`sudo adb-cam login-service status`; remove it with
+`sudo adb-cam login-service uninstall`.
 Power can also suspend, reboot, power off, and open a PC terminal running `passwd`; enter
 the current and new password in that terminal if using an older phone app. The
 phone's **Change password** flow asks for the current password, new password,
@@ -156,16 +172,19 @@ reported accuracy, and does not track the PC in the background. Location
 services, providers, and any required permission must be configured on the PC.
 AL-LINK then asks Android's system geocoder to resolve the coordinates to an
 address on the phone; the system geocoder may use its configured network provider.
-The location result also displays a Google Maps view with Road, Satellite,
-Terrain, and Hybrid options, plus an **Open in Google Maps** fallback. Loading
-the map shares the PC coordinates with Google. The address shows neighborhood,
+The location result provides an **Open in Google Maps** button. It opens the
+Google Maps app when installed, or the Google Maps website otherwise. Opening
+the location sends its coordinates to Google. The address shows neighborhood,
 district/county, locality, region, and country as separate fields when Android's
 geocoder provides them; the PC coordinates and reported accuracy remain the
 most direct location data.
 The Files tab can browse and download regular files from the PC user's home folder
 over the authenticated, pinned-TLS connection. It excludes hidden entries and
-symbolic links and limits individual transfers to 2 GB. **Download** saves into
-the phone's `Downloads/CAM_REC` folder and verifies the published file size.
+symbolic links and limits individual transfers to 2 GB. Search matches file and
+folder names throughout the PC home folder (from one character), with
+results limited to the first 1,000 matches and a bounded directory scan.
+**Download** saves into the phone's `Downloads/CAM_REC` folder and verifies the
+published file size.
 **Send from phone** opens Android's file picker, then a separate PC folder picker
 to choose the upload destination. Existing PC files are never overwritten;
 refresh the folder listing after an upload.
@@ -176,9 +195,10 @@ another V4L2 device. The stream shares the secure pinned-TLS connection on port
 zoom, drag-to-pan, and orientation behavior as the PC screen view. Use
 **Zoom in** to crop the preview or **Fit to screen** to restore it.
 This preview is separate from the phone-camera feed used by the PC recorder.
-The Apps tab's Linux application list can be searched by app name or ID. Hide
-individual entries from the list and use **Show hidden apps** to restore them;
-this only changes AL-LINK's list on this phone.
+The Apps tab's Linux application list can be searched by app name or ID across
+the PC's complete desktop-app catalog, including apps beyond the initial
+500-entry display. Hide individual entries from the list and use **Show hidden
+apps** to restore them; this only changes AL-LINK's list on this phone.
 Password changes run `passwd` on the PC and require the current Linux password.
 Lock, sleep, and reboot require confirmation.
 Desktop GUI windows and the Android app show the small `@al-bert` brand mark at
@@ -213,7 +233,8 @@ such as `10.0.2.15`. For a VM, configure a bridged or host-only adapter that
 the phone can reach, then use that adapter's IPv4 address. The mirror uses
 inbound TCP port `28743`, standby presence uses `28745`, the optional camera
 stream uses `28746`, shared-file transfers use `28747`, secure PC screen control
-uses `28748`, and TCP port `28744` serves the companion APK for download.
+uses `28748`, phone-microphone audio uses `28750`, and TCP port `28744` serves
+the companion APK for download.
 
 On Kali or another Debian-based Linux receiver, inspect the addresses and
 routes with:
@@ -233,6 +254,10 @@ sudo ufw allow from 192.168.12.0/23 to any port 28745 proto tcp
 sudo ufw allow from 192.168.12.0/23 to any port 28746 proto tcp
 sudo ufw allow from 192.168.12.0/23 to any port 28747 proto tcp
 sudo ufw allow from 192.168.12.0/23 to any port 28748 proto tcp
+# Optional: permit phone-controlled LightDM startup login
+sudo ufw allow from 192.168.12.0/23 to any port 28749 proto tcp
+# Optional: permit phone-microphone recording
+sudo ufw allow from 192.168.12.0/23 to any port 28750 proto tcp
 # Optional: permit downloading the APK from the receiver
 sudo ufw allow from 192.168.12.0/23 to any port 28744 proto tcp
 ```
@@ -242,16 +267,19 @@ With the receiver running, confirm that it is listening and test reachability
 from Kali with:
 
 ```bash
-ss -lntp | grep -E ':(28743|28745|28747|28748)'
+ss -lntp | grep -E ':(28743|28745|28747|28748|28749|28750)'
 nc -vz PHONE_REACHABLE_COMPUTER_IP 28743
 nc -vz PHONE_REACHABLE_COMPUTER_IP 28745
 nc -vz PHONE_REACHABLE_COMPUTER_IP 28748
+# Only if the startup-login service is installed
+nc -vz PHONE_REACHABLE_COMPUTER_IP 28749
 ```
 
 Port `28746` is opened by the Linux recorder only while an AL-LINK phone camera
 stream is active; it will not appear in the listener check above beforehand.
 Ports `28747` and `28748` are used for phone file transfers and secure PC
-screen control, respectively.
+screen control, respectively. Port `28749` is used by the optional LightDM
+startup-login service.
 
 On Windows, run PowerShell as Administrator. Find the LAN interface name with
 `Get-NetConnectionProfile`, then allow the mirror port only from the local
@@ -366,6 +394,21 @@ the Android companion APK from a computer with an authorized USB/ADB
 connection, run `adb install -r direct-mirror.apk`; open **AL-LINK** from the
 phone's app launcher afterward.
 
+On Linux, `record-toggle start` first asks which camera device/source to use,
+then asks which phone camera when a choice is needed, then which microphone to
+record, and finally whether the camera should appear as a circle or fullscreen.
+The PC microphone remains the default. To use the paired Android phone's
+microphone, select **AL-LINK phone microphone**, then open AL-LINK on the phone
+and tap **Start phone microphone**. Grant Android microphone and notification
+permissions when asked. The phone microphone works without screen mirroring
+and only streams after you explicitly start it; its ongoing notification has a
+**Stop sharing** control. The phone service waits for a PC recording before
+opening the microphone, and returns to waiting when the recording ends. Stop
+sharing from the phone notification when finished. Phone audio uses the paired
+PC's network address and pairing PIN over TCP port `28750`; allow that inbound
+port on the PC firewall. On a LAN, audio is not separately encrypted by
+AL-LINK; use a trusted network or Tailscale for encrypted transport.
+
 The companion supports Android 10 (API 29) and newer. It mirrors screen video
 in a movable, resizable desktop window that fits the full phone display. Click
 or drag on the video to tap or swipe; use Back, Home, and Recents in the viewer
@@ -421,11 +464,12 @@ battery use to Unrestricted if your phone provides those settings. The optional
 encrypts saved pairing PINs with Keystore. If network drops, it retries with
 the same PIN; the PC receiver must be running. Reboot restores standby, but
 screen sharing always needs fresh Android approval.
-The mirror captures the primary Android display. Audio capture is limited to
-the phone microphone and eligible app/media playback; Android may exclude
-protected content, apps that opt out, and cellular/VoIP call audio. Audio is
-played through the computer's selected output device, including a connected
-Bluetooth headset.
+The mirror captures the primary Android display. Audio capture is off by
+default; enable **Stream phone microphone and app audio** before sharing to
+send the phone microphone and eligible app/media playback to the computer.
+Android may exclude protected content, apps that opt out, and cellular/VoIP
+call audio. Audio is played through the computer's selected output device,
+including a connected Bluetooth headset.
 
 For ADB-based camera selection and file transfer over the tailnet, pair Android
 Wireless debugging first, then run `adb-cam connect PHONE_TAILNET_IP:PORT`.

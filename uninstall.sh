@@ -73,6 +73,7 @@ for file in \
     rec-dialog.py \
     circle-cam.py \
     phone-camera-bridge.py \
+    phone-audio.py \
     pc-credentials.py \
     pc_location.py \
     phone-file-manager.py \

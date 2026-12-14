@@ -19,6 +19,10 @@ SESSION_FILE="$RUN_DIR/session"
 SEG_FILE="$RUN_DIR/seg_count"
 AUDIO_FILE="$RUN_DIR/audio_src"
 MOD_FILE="$RUN_DIR/echo_module.id"
+PHONE_AUDIO_FIFO="$RUN_DIR/phone_audio.pcm"
+PHONE_AUDIO_CONNECTED="$RUN_DIR/phone_audio.connected"
+PHONE_AUDIO_PID_FILE="$RUN_DIR/phone_audio.pid"
+PHONE_AUDIO_LOG="$RUN_DIR/phone_audio.log"
 CAM_PID_FILE="$RUN_DIR/circle_cam.pid"
 OVERLAY_STATE_FILE="$RUN_DIR/overlay_state"
 LOG_FILE="$RUN_DIR/ffmpeg.log"
@@ -129,6 +133,8 @@ CAMREC_PID_FILE="$RUN_DIR/camrec-camera.pid"
 CAMREC_ID_FILE="$RUN_DIR/camrec-camera.id"
 CAMREC_LOG="$RUN_DIR/camrec-camera.log"
 CAM_LOG="$RUN_DIR/circle-cam.log"
+PHONE_AUDIO_HELPER="$SCRIPT_DIR/phone-audio.py"
+PHONE_AUDIO_PORT=28750
 
 # --- Camera takeover: free the camera if other apps are using it ------------
 CAM_TAKEOVER="${CAM_TAKEOVER:-1}"    # 1 = close other apps that hold the camera; 0 = leave them alone
@@ -671,6 +677,21 @@ PY
     printf '%s\n' "$out"
 }
 
+choose_audio_source() {
+    AUDIO_SOURCE=pc
+    [ "${CAMREC_REMOTE_ACTION:-0}" = "1" ] && return 0
+    local choice
+    choice=$(choose_item "Recording audio source" \
+        "Choose which microphone to include in this Linux screen recording." \
+        "Cancel" \
+        pc "PC microphone (default)" \
+        phone "AL-LINK phone microphone (activate on the phone)") || return 1
+    case "$choice" in
+        pc|phone) AUDIO_SOURCE=$choice ;;
+        *) return 1 ;;
+    esac
+}
+
 # Fills DEV_SERIALS / DEV_LABEL / DEV_SDK / DEV_PROBLEMS from `adb devices`.
 scan_adb_devices() {
     DEV_SERIALS=(); DEV_LABEL=(); DEV_SDK=(); DEV_NAME=(); DEV_PROBLEMS=""
@@ -1073,6 +1094,65 @@ release_audio() {
         pactl unload-module "$(cat "$MOD_FILE")" >/dev/null 2>&1
         rm -f "$MOD_FILE"
     fi
+    stop_phone_audio
+}
+
+stop_phone_audio() {
+    local pid
+    pid=$(cat "$PHONE_AUDIO_PID_FILE" 2>/dev/null)
+    if [[ $pid =~ ^[0-9]+$ ]] \
+        && [ "$(cat "/proc/$pid/comm" 2>/dev/null)" = "python3" ] \
+        && tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -q 'phone-audio\.py'; then
+        kill "$pid" 2>/dev/null
+        wait "$pid" 2>/dev/null || true
+    fi
+    rm -f "$PHONE_AUDIO_PID_FILE" "$PHONE_AUDIO_CONNECTED" "$PHONE_AUDIO_FIFO"
+}
+
+setup_phone_audio() {
+    stop_phone_audio
+    [ -f "$PHONE_AUDIO_HELPER" ] || {
+        ui_error "The phone microphone receiver is missing: $PHONE_AUDIO_HELPER"
+        return 1
+    }
+    command -v mkfifo >/dev/null 2>&1 || {
+        ui_error "mkfifo is required for phone microphone recording."
+        return 1
+    }
+    rm -f "$PHONE_AUDIO_FIFO" "$PHONE_AUDIO_CONNECTED"
+    if ! mkfifo -m 600 "$PHONE_AUDIO_FIFO"; then
+        ui_error "Could not create the phone microphone audio pipe."
+        return 1
+    fi
+    : > "$PHONE_AUDIO_LOG"
+    python3 "$PHONE_AUDIO_HELPER" \
+        --fifo "$PHONE_AUDIO_FIFO" \
+        --connected-file "$PHONE_AUDIO_CONNECTED" \
+        --port "$PHONE_AUDIO_PORT" >>"$PHONE_AUDIO_LOG" 2>&1 9>&- &
+    echo $! > "$PHONE_AUDIO_PID_FILE"
+    sleep 0.5
+    if ! kill -0 "$(cat "$PHONE_AUDIO_PID_FILE")" 2>/dev/null; then
+        local err
+        err=$(tail -n 4 "$PHONE_AUDIO_LOG" 2>/dev/null)
+        stop_phone_audio
+        ui_error "Could not start the phone microphone receiver:"$'\n'"${err:-Check whether TCP port $PHONE_AUDIO_PORT is available.}"
+        return 1
+    fi
+    notify_brief "Phone microphone" \
+        "On the phone, open AL-LINK and tap Start phone microphone. Stop it from the notification."
+}
+
+wait_for_phone_audio() {
+    local attempt
+    for attempt in $(seq 1 120); do
+        [ -f "$PHONE_AUDIO_CONNECTED" ] && return 0
+        if ! kill -0 "$(cat "$PHONE_AUDIO_PID_FILE" 2>/dev/null)" 2>/dev/null; then
+            break
+        fi
+        sleep 0.5
+    done
+    ui_error "No AL-LINK phone microphone connected. On the paired phone, allow microphone and notification permissions, then tap Start phone microphone in AL-LINK. The phone must reach this PC on TCP $PHONE_AUDIO_PORT."
+    return 1
 }
 
 start_segment() {
@@ -1087,7 +1167,10 @@ start_segment() {
 
     audio_src=$(cat "$AUDIO_FILE" 2>/dev/null)
     local audio_in=() audio_out=()
-    if [ -n "$audio_src" ]; then
+    if [ "$audio_src" = "phone" ]; then
+        audio_in=(-thread_queue_size 512 -f s16le -ar 16000 -ac 1 -i "$PHONE_AUDIO_FIFO")
+        audio_out=(-c:a aac -b:a 128k)
+    elif [ -n "$audio_src" ]; then
         audio_in=(-thread_queue_size 512 -f pulse -i "$audio_src")
         audio_out=(-c:a aac -b:a 128k)
     fi
@@ -1123,6 +1206,7 @@ stop_ffmpeg() {
 }
 
 cleanup_session() {
+    stop_phone_audio
     rm -rf "$SEG_DIR"
     rm -f "$PID_FILE" "$PAUSE_FILE" "$SESSION_FILE" "$SEG_FILE" "$AUDIO_FILE" "$OVERLAY_STATE_FILE"
 }
@@ -1175,8 +1259,6 @@ start)
     if [ "${CAMREC_REMOTE_ACTION:-0}" != "1" ]; then
         python3 "$UI" confirm_start || exit 0
     fi
-
-    setup_audio
 
     stop_cam   # clear any leftover camera so we never end up with duplicates
     CAM_DEVICE=""
@@ -1266,6 +1348,22 @@ start)
         free_camera "$CAM_DEVICE"    # take the PC camera over from other programs
         notify_brief "Using the PC camera" "Phone camera was not connected"
     fi
+
+    if ! choose_audio_source; then
+        stop_cam
+        exit 0
+    fi
+    if [ "$AUDIO_SOURCE" = "phone" ]; then
+        printf '%s\n' phone > "$AUDIO_FILE"
+        if ! setup_phone_audio; then
+            stop_cam
+            release_audio
+            exit 1
+        fi
+    else
+        setup_audio
+    fi
+
     if [ -n "$CAM_DEVICE" ] && [ -f "$CAM" ]; then
         case "${CAMREC_REMOTE_LAYOUT:-}" in
             circle|fullscreen) LAYOUT=$CAMREC_REMOTE_LAYOUT ;;
@@ -1275,6 +1373,13 @@ start)
             err=$(tail -n 8 "$CAM_LOG" 2>/dev/null)
             ui_error "Camera preview could not start:"$'\n'"${err:-The preview process exited during startup.}"$'\n\n'"Recording will continue without the camera overlay."
         fi
+    fi
+
+    if [ "$AUDIO_SOURCE" = "phone" ] && ! wait_for_phone_audio; then
+        stop_cam
+        release_audio
+        cleanup_session
+        exit 1
     fi
 
     python3 "$UI" countdown || true
@@ -1539,7 +1644,7 @@ update)
     managed_files=(
         record-toggle.sh record-toggleclear.sh
         rec-bar.py rec-controls.py rec-panel.py rec-ui.py rec-dialog.py
-        circle-cam.py phone-camera-bridge.py phone-mirror.py mirror-viewer.py direct-mirror.apk adb-cam.sh uninstall.sh
+        circle-cam.py phone-camera-bridge.py phone-audio.py phone-mirror.py mirror-viewer.py direct-mirror.apk adb-cam.sh uninstall.sh
     )
     for relative in "${managed_files[@]}"; do
         if [ ! -f "$SCRIPT_DIR/$relative" ] || ! cmp -s "$temp_dir/repo/$relative" "$SCRIPT_DIR/$relative"; then

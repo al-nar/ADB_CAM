@@ -54,6 +54,11 @@
             android:exported="false"
             android:stopWithTask="false"
             android:foregroundServiceType="connectedDevice|camera" />
+        <service
+            android:name=".PhoneAudioService"
+            android:exported="false"
+            android:stopWithTask="false"
+            android:foregroundServiceType="microphone" />
         <receiver
             android:name=".ConnectionBootReceiver"
             android:enabled="true"

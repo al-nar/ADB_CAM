@@ -106,6 +106,137 @@ EOF
     esac
 }
 
+manage_login_service() {
+    local operation=${2:-status}
+    if [[ "$1" == "cam" ]]; then
+        operation=${3:-status}
+    fi
+
+    if ! command -v systemctl >/dev/null 2>&1; then
+        echo "system services are not available on this system." >&2
+        return 1
+    fi
+    if [[ "$EUID" -ne 0 ]]; then
+        echo "Run 'sudo adb-cam login-service $operation' to manage the startup-login service." >&2
+        return 1
+    fi
+
+    case "$operation" in
+        install)
+            local user=${SUDO_USER:-}
+            if [[ -z "$user" || "$user" == "root" ]] || ! id "$user" >/dev/null 2>&1; then
+                echo "Run this command with sudo from the desktop user's account." >&2
+                return 1
+            fi
+            if ! command -v lightdm >/dev/null 2>&1; then
+                echo "The startup-login service currently requires LightDM." >&2
+                return 1
+            fi
+            local uid home remote_dir service_source install_dir config_dir
+            uid=$(id -u "$user")
+            home=$(getent passwd "$user" | cut -d: -f6)
+            if [[ -z "$home" || ! -d "$home" ]]; then
+                echo "Could not locate the desktop user's home folder." >&2
+                return 1
+            fi
+            remote_dir="$home/.config/cam-rec-mirror/remote"
+            for file in server.crt server.key pc-remote.pin pc-remote.alias; do
+                if [[ ! -f "$remote_dir/$file" || -L "$remote_dir/$file" ]] \
+                        || [[ "$(stat -c %u "$remote_dir/$file")" != "$uid" ]]; then
+                    echo "Missing or untrusted pairing file: $remote_dir/$file" >&2
+                    echo "Start AL-LINK once from the desktop, then retry." >&2
+                    return 1
+                fi
+            done
+            service_source="$SCRIPT_DIR/pc_login_service.py"
+            if [[ ! -f "$service_source" ]]; then
+                echo "The AL-LINK startup-login service program is missing." >&2
+                return 1
+            fi
+            install_dir=/usr/local/libexec
+            config_dir=/etc/cam-rec-mirror/login
+            install -d -o root -g root -m 755 "$install_dir"
+            install -o root -g root -m 755 "$service_source" \
+                "$install_dir/al-link-login-service.py"
+            install -d -o root -g root -m 700 "$config_dir"
+            install -o root -g root -m 644 "$remote_dir/server.crt" "$config_dir/server.crt"
+            install -o root -g root -m 600 "$remote_dir/server.key" "$config_dir/server.key"
+            install -o root -g root -m 600 "$remote_dir/pc-remote.pin" \
+                "$config_dir/pc-remote.pin"
+            install -o root -g root -m 600 "$remote_dir/pc-remote.alias" \
+                "$config_dir/pc-remote.alias"
+            cat > /etc/systemd/system/al-link-login.service <<'EOF'
+[Unit]
+Description=AL-LINK LightDM startup login
+After=network.target lightdm.service
+Wants=lightdm.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/libexec/al-link-login-service.py --config-dir /etc/cam-rec-mirror/login
+Environment=PYTHONUNBUFFERED=1
+Environment=DISPLAY=:0
+Environment=XAUTHORITY=/var/run/lightdm/root/:0
+Restart=on-failure
+RestartSec=3
+RuntimeDirectory=al-link-login
+RuntimeDirectoryMode=0700
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target
+EOF
+            chmod 644 /etc/systemd/system/al-link-login.service
+            systemctl daemon-reload
+            systemctl enable --now al-link-login.service
+            printf 'AL-LINK startup login installed and started.\n'
+            printf 'It accepts login requests only at the LightDM greeter, over pinned TLS.\n'
+            printf 'Allow TCP port 28749 from the phone network in the PC firewall.\n'
+            printf 'Status: sudo adb-cam login-service status\n'
+            ;;
+        start)
+            systemctl start al-link-login.service
+            ;;
+        restart)
+            systemctl restart al-link-login.service
+            ;;
+        stop)
+            systemctl stop al-link-login.service
+            ;;
+        status)
+            systemctl status --no-pager al-link-login.service
+            ;;
+        logs)
+            journalctl -u al-link-login.service -n 60 --no-pager
+            ;;
+        uninstall)
+            systemctl disable --now al-link-login.service 2>/dev/null || true
+            rm -f /etc/systemd/system/al-link-login.service
+            rm -f /usr/local/libexec/al-link-login-service.py
+            rm -f /etc/cam-rec-mirror/login/server.crt
+            rm -f /etc/cam-rec-mirror/login/server.key
+            rm -f /etc/cam-rec-mirror/login/pc-remote.pin
+            rm -f /etc/cam-rec-mirror/login/pc-remote.alias
+            rmdir /etc/cam-rec-mirror/login 2>/dev/null || true
+            rmdir /etc/cam-rec-mirror 2>/dev/null || true
+            systemctl daemon-reload
+            printf 'AL-LINK startup-login service removed.\n'
+            ;;
+        *)
+            echo "Usage: sudo adb-cam login-service {install|start|stop|restart|status|logs|uninstall}" >&2
+            return 2
+            ;;
+    esac
+}
+
 case "$ACTION" in
     update)
         set +e
@@ -122,6 +253,9 @@ case "$ACTION" in
         ;;
     service)
         manage_mirror_service "$@"
+        ;;
+    login-service)
+        manage_login_service "$@"
         ;;
     devices)
         if ! command -v adb >/dev/null 2>&1; then
@@ -166,7 +300,7 @@ case "$ACTION" in
         adb devices -l
         ;;
     *)
-        echo "Usage: cam install APK | cam credentials | adb-cam {update|mirror [--port PORT]|service ACTION|files|devices|connect IP:PORT}" >&2
+        echo "Usage: cam install APK | cam credentials | adb-cam {update|mirror [--port PORT]|service ACTION|login-service ACTION|files|devices|connect IP:PORT}" >&2
         exit 2
         ;;
 esac

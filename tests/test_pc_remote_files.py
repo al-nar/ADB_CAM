@@ -18,7 +18,12 @@ class PcRemoteFilesTest(unittest.TestCase):
         self.outside = self.root / "outside"
         self.outside.mkdir()
         (self.home / "folder").mkdir()
+        (self.home / "folder" / "needle.log").write_text(
+            "match", encoding="utf-8"
+        )
+        (self.home / "needle-root.txt").write_text("root match", encoding="utf-8")
         (self.home / "file.txt").write_text("contents", encoding="utf-8")
+        (self.home / "folder" / "Needle Folder").mkdir()
         (self.home / ".private").write_text("hidden", encoding="utf-8")
         (self.outside / "secret.txt").write_text("secret", encoding="utf-8")
         (self.home / "outside-link").symlink_to(self.outside, target_is_directory=True)
@@ -45,11 +50,11 @@ class PcRemoteFilesTest(unittest.TestCase):
     def test_file_list_filters_hidden_and_symlinks(self):
         response = PcRemoteHandler.list_pc_files(self.home)
         self.assertEqual(response["offset"], 0)
-        self.assertEqual(response["total"], 2)
+        self.assertEqual(response["total"], 3)
         self.assertFalse(response["has_more"])
         self.assertEqual(
             [entry["name"] for entry in response["entries"]],
-            ["folder", "file.txt"],
+            ["folder", "file.txt", "needle-root.txt"],
         )
         self.assertEqual(response["entries"][1]["size"], len("contents"))
 
@@ -59,10 +64,51 @@ class PcRemoteFilesTest(unittest.TestCase):
         first_page = PcRemoteHandler.list_pc_files(self.home)
         next_page = PcRemoteHandler.list_pc_files(self.home, 200)
         self.assertEqual(len(first_page["entries"]), 200)
-        self.assertEqual(first_page["total"], 207)
+        self.assertEqual(first_page["total"], 208)
         self.assertTrue(first_page["has_more"])
-        self.assertEqual(len(next_page["entries"]), 7)
+        self.assertEqual(len(next_page["entries"]), 8)
         self.assertFalse(next_page["has_more"])
+
+    def test_file_search_finds_files_and_folders_under_pc_home(self):
+        response = PcRemoteHandler.search_pc_files("NEEDLE")
+        self.assertEqual(response["offset"], 0)
+        self.assertEqual(response["total"], 3)
+        self.assertFalse(response["truncated"])
+        self.assertEqual(
+            [(entry["name"], entry["directory"], entry["location"])
+             for entry in response["entries"]],
+            [
+                ("Needle Folder", True, "folder"),
+                ("needle-root.txt", False, ""),
+                ("needle.log", False, "folder"),
+            ],
+        )
+
+    def test_file_search_accepts_a_single_character(self):
+        response = PcRemoteHandler.search_pc_files("N")
+        self.assertEqual(response["total"], 3)
+
+    def test_file_search_omits_hidden_and_symbolic_link_paths(self):
+        (self.home / ".needle-secret").touch()
+        (self.home / "needle-link").symlink_to(
+            self.outside / "secret.txt"
+        )
+        response = PcRemoteHandler.search_pc_files("needle")
+        self.assertEqual(
+            [entry["name"] for entry in response["entries"]],
+            ["Needle Folder", "needle-root.txt", "needle.log"],
+        )
+
+    def test_file_search_validates_query(self):
+        for query in ("", "bad\nquery", "x" * 129):
+            with self.subTest(query=query), self.assertRaises(ValueError):
+                PcRemoteHandler.search_pc_files(query)
+
+    @patch("pc_remote.MAX_PC_FILE_SEARCH_SCANNED", 1)
+    def test_file_search_reports_when_scan_is_bounded(self):
+        response = PcRemoteHandler.search_pc_files("needle")
+        self.assertTrue(response["truncated"])
+        self.assertLessEqual(response["scanned"], 1)
 
     def test_upload_destination_is_confined_and_does_not_overwrite(self):
         destination = PcRemoteHandler.resolve_pc_upload_target("", "phone.txt")

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
+import configparser
+import collections
 import hashlib
 import http.server
-import configparser
 import json
 import os
 import pathlib
@@ -26,6 +27,8 @@ import urllib.parse
 PORT = 28748
 MAX_REQUEST = 16_384
 MAX_PC_FILE_DOWNLOAD_SIZE = 2 * 1024 * 1024 * 1024
+MAX_PC_FILE_SEARCH_SCANNED = 20_000
+MAX_PC_FILE_SEARCH_RESULTS = 1_000
 
 
 def get_or_create_pin(filename):
@@ -210,6 +213,22 @@ class PcRemoteHandler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         parsed_path = urllib.parse.urlsplit(self.path)
+        if parsed_path.path == "/v1/files/search":
+            if not self.authorized():
+                return
+            query = urllib.parse.parse_qs(parsed_path.query, keep_blank_values=True)
+            search_term = query.get("q", [""])[0]
+            offset_value = query.get("offset", ["0"])[0]
+            try:
+                if not offset_value.isdigit() or len(offset_value) > 6:
+                    raise ValueError("Invalid PC file search offset.")
+                self.send_json(
+                    200,
+                    self.search_pc_files(search_term, int(offset_value)),
+                )
+            except (OSError, RuntimeError, ValueError) as error:
+                self.send_json(400, {"error": str(error)})
+            return
         if parsed_path.path in ("/v1/files", "/v1/files/download"):
             if not self.authorized():
                 return
@@ -293,11 +312,16 @@ class PcRemoteHandler(http.server.BaseHTTPRequestHandler):
                 except (BrokenPipeError, ConnectionResetError):
                     pass
             return
-        if self.path == "/v1/apps":
+        if parsed_path.path == "/v1/apps":
             if not self.authorized():
                 return
             try:
-                self.send_json(200, {"apps": self.list_desktop_apps()})
+                query = urllib.parse.parse_qs(
+                    parsed_path.query, keep_blank_values=True
+                ).get("q", [""])[0]
+                self.send_json(200, self.list_desktop_apps(query))
+            except ValueError as error:
+                self.send_json(400, {"error": str(error)})
             except (OSError, RuntimeError) as error:
                 self.send_json(503, {"error": str(error)})
             return
@@ -453,6 +477,86 @@ class PcRemoteHandler(http.server.BaseHTTPRequestHandler):
             "offset": offset,
             "total": len(entries),
             "has_more": offset + len(page) < len(entries),
+        }
+
+    @classmethod
+    def search_pc_files(cls, search_term, offset=0):
+        if (not isinstance(search_term, str) or len(search_term) < 1
+                or len(search_term) > 128 or "\x00" in search_term
+                or any(ord(char) < 32 or ord(char) == 127 for char in search_term)):
+            raise ValueError("Enter a search term between 1 and 128 characters.")
+        if not isinstance(offset, int) or offset < 0:
+            raise ValueError("Invalid PC file search offset.")
+
+        home = pathlib.Path.home().resolve(strict=True)
+        target_term = search_term.casefold()
+        pending = collections.deque([(home, pathlib.PurePosixPath(), 0)])
+        entries = []
+        scanned = 0
+        scan_limited = False
+
+        while pending:
+            directory, relative_directory, depth = pending.popleft()
+            try:
+                with os.scandir(directory) as children:
+                    for child in children:
+                        scanned += 1
+                        if scanned > MAX_PC_FILE_SEARCH_SCANNED:
+                            scan_limited = True
+                            pending.clear()
+                            break
+                        if child.name.startswith("."):
+                            continue
+                        try:
+                            if child.is_symlink():
+                                continue
+                            item_stat = child.stat(follow_symlinks=False)
+                            is_directory = stat.S_ISDIR(item_stat.st_mode)
+                            is_file = stat.S_ISREG(item_stat.st_mode)
+                            if not (is_directory or is_file):
+                                continue
+                            relative_child = relative_directory / child.name
+                            item_path = cls.resolve_pc_file_path(
+                                relative_child.as_posix()
+                            )
+                        except (OSError, RuntimeError, ValueError):
+                            continue
+
+                        if target_term in child.name.casefold():
+                            entries.append({
+                                "name": child.name,
+                                "path": item_path.relative_to(home).as_posix(),
+                                "directory": is_directory,
+                                "size": item_stat.st_size if is_file else 0,
+                                "location": (
+                                    "" if relative_directory == pathlib.PurePosixPath()
+                                    else relative_directory.as_posix()
+                                ),
+                            })
+                            if len(entries) > MAX_PC_FILE_SEARCH_RESULTS:
+                                entries.pop()
+                                scan_limited = True
+                                pending.clear()
+                                break
+                        if is_directory and depth < 32:
+                            pending.append((item_path, relative_child, depth + 1))
+                        elif is_directory:
+                            scan_limited = True
+            except (OSError, RuntimeError):
+                continue
+
+        entries.sort(key=lambda entry: (
+            not entry["directory"], entry["name"].casefold(), entry["path"].casefold()
+        ))
+        page_size = 200
+        page = entries[offset:offset + page_size]
+        return {
+            "entries": page,
+            "offset": offset,
+            "total": len(entries),
+            "has_more": offset + len(page) < len(entries),
+            "truncated": scan_limited,
+            "scanned": min(scanned, MAX_PC_FILE_SEARCH_SCANNED),
         }
 
     def send_pc_file(self, path):
@@ -698,14 +802,26 @@ class PcRemoteHandler(http.server.BaseHTTPRequestHandler):
         return sorted(
             apps.values(),
             key=lambda item: (not item["user"], item["name"].casefold()),
-        )[:500]
+        )
 
     @classmethod
-    def list_desktop_apps(cls):
-        return [
+    def list_desktop_apps(cls, search_query=""):
+        if (not isinstance(search_query, str) or len(search_query) > 128
+                or any(ord(char) < 32 for char in search_query)):
+            raise ValueError("Invalid desktop app search.")
+        normalized_query = search_query.strip().casefold()
+        matching_apps = [
             {"id": app["id"], "name": app["name"]}
             for app in cls.desktop_app_entries()
+            if not normalized_query
+            or normalized_query in app["name"].casefold()
+            or normalized_query in app["id"].casefold()
         ]
+        return {
+            "apps": matching_apps[:500],
+            "total": len(matching_apps),
+            "truncated": len(matching_apps) > 500,
+        }
 
     @classmethod
     def launch_desktop_app(cls, request):
