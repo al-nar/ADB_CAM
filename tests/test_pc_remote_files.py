@@ -47,6 +47,37 @@ class PcRemoteFilesTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             PcRemoteHandler.resolve_pc_file_path("outside-link/secret.txt")
 
+    def test_create_pc_folder_under_home(self):
+        message = PcRemoteHandler.create_pc_folder("folder", "new-folder")
+        self.assertIn("Created folder new-folder", message)
+        self.assertTrue((self.home / "folder" / "new-folder").is_dir())
+        with self.assertRaises(FileExistsError):
+            PcRemoteHandler.create_pc_folder("folder", "new-folder")
+
+    def test_create_pc_folder_rejects_unsafe_names_and_symlink_parents(self):
+        for name in ("", ".", "..", ".hidden", "../outside", "folder/name", "folder\\name"):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                PcRemoteHandler.create_pc_folder("", name)
+        with self.assertRaises(ValueError):
+            PcRemoteHandler.create_pc_folder("outside-link", "new-folder")
+
+    def test_delete_pc_file_and_recursive_folder(self):
+        message = PcRemoteHandler.delete_pc_file("file.txt")
+        self.assertIn("Deleted file file.txt", message)
+        self.assertFalse((self.home / "file.txt").exists())
+
+        message = PcRemoteHandler.delete_pc_file("folder")
+        self.assertIn("Deleted folder folder", message)
+        self.assertFalse((self.home / "folder").exists())
+
+    def test_delete_pc_file_rejects_home_and_symlink_paths(self):
+        with self.assertRaises(ValueError):
+            PcRemoteHandler.delete_pc_file("")
+        with self.assertRaises(ValueError):
+            PcRemoteHandler.delete_pc_file("outside-link")
+        with self.assertRaises(ValueError):
+            PcRemoteHandler.delete_pc_file("outside-link/secret.txt")
+
     def test_file_list_filters_hidden_and_symlinks(self):
         response = PcRemoteHandler.list_pc_files(self.home)
         self.assertEqual(response["offset"], 0)

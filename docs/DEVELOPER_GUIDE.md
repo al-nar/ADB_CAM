@@ -92,8 +92,8 @@ flowchart LR
 | Mirror window | Displays the encoded phone stream in a movable/resizable desktop GTK window and routes supported input/navigation | `mirror_viewer.py` |
 | PC remote API | Provides authenticated, TLS-protected PC operations and streams screen/camera frames | `pc_remote.py` |
 | Phone file access | Restricts file operations to the user-selected Android shared tree | `PhoneFileAccess.java` |
-| PC app discovery | Searches desktop entries on the PC; initial results are bounded and query filtering runs before the limit | `pc_remote.py`, `MainActivity.java`, `PcRemoteClient.java` |
-| PC file operations | Lists, searches, downloads, uploads, and manages permitted files under the PC home directory | `pc_remote.py`, `phone-mirror.py` |
+| PC app discovery and removal | Searches desktop entries; uninstall dispatches only to recognized Flatpak, Snap, or Debian package managers | `pc_remote.py`, `MainActivity.java`, `PcRemoteClient.java` |
+| PC file operations | Lists, searches, downloads, uploads, creates folders, and deletes files/folders under the PC home directory | `pc_remote.py`, `MainActivity.java`, `PcRemoteClient.java` |
 | Phone camera | Captures only after explicit app opt-in, permission, and a desktop camera request | `PhonePresenceService.java`, `CameraStreamService.java` |
 | Standalone phone mic | Captures only after the user starts it; streams PCM to the running PC recorder | `PhoneAudioService.java`, `phone-audio.py` |
 | Phone navigation and typing | Converts viewer input into accessibility actions on the phone | `PhoneControlService.java` |
@@ -124,9 +124,16 @@ each page scrolls independently inside the central page area.
 │       (vertically scrollable)        │
 │                                     │
 ├─────────────────────────────────────┤
-│ @al-bert                            │
+│   ⌂      ▣      ◉      ▱    ▦    ⏻  │
+│  Home  Screen Camera Files Apps Power│
 └─────────────────────────────────────┘
 ```
+
+The navigation is an edge-to-edge full-width bottom bar with no horizontal
+outer margin. Each of the six equally sized
+targets stacks a thin outlined icon above its label; the active target uses a
+rounded teal-to-blue pill with a dark icon and label, while inactive targets
+remain muted on the dark bar.
 
 ### Home — pair and connect
 
@@ -176,13 +183,14 @@ Camera: [Start PC camera] [Full screen] [Zoom]
         [live preview / status]
         [desktop camera requests: enabled/disabled]
 
-Files:  [Search PC home…]
-        [path / Up / Refresh]
-        [folders and files]
-        [Download] [Send from phone]
+Files:  [PC home / breadcrumb]                    [item count]
+        [Search PC files…] [Up] [+] [Refresh]
+        [folder/file cards: icon, name, details, ⋮]
+        [Send from phone]
 
-Apps:   [Windows] [Installed apps] [Search…]
-        [app/window rows] [Hide / Launch / Close]
+Apps:   [Windows] [Installed] [Search Linux apps…] [Refresh]
+        [app rows: icon, name, type, Open, ⋮]
+        [PC diagnostics] [Android device tools]
         Search is performed against the full PC app catalog; initial results
         are bounded and searching retrieves matches beyond that first page.
 
@@ -192,8 +200,9 @@ Power:  [Wake] [Lock] [Suspend] [Reboot] [Power off]
 ```
 
 The actual app may show additional controls based on connection state and
-platform. Destructive or credential-sensitive actions should retain explicit
-confirmation and visible error/status reporting.
+platform. File deletion and PC-app uninstall are available from each item's
+overflow menu without an extra AL-LINK confirmation, as requested. OS package
+authorization prompts may still appear on the PC.
 
 ### Desktop mirror and recording choice flow
 
@@ -298,7 +307,13 @@ the phone's display stream:
    explicitly confirmed power/login actions.
 5. `pc_remote.py` validates paths and operation inputs before dispatching to
    the host. File browsing is constrained to the PC user's home directory;
-   hidden paths and symlink escapes are excluded.
+   hidden paths and symlink escapes are excluded. Folder creation and deletion
+   use the same path boundary; deleting a folder removes its contents, while
+   the home directory itself cannot be deleted.
+6. PC app removal accepts a discovered desktop-entry ID, resolves it back to
+   the installed entry, and invokes a supported package manager without a
+   shell. System-level removal uses `pkexec` and can require authorization on
+   the PC; unmanaged applications are not removed by deleting arbitrary files.
 
 ### 4.5 Optional LightDM startup login
 

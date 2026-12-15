@@ -409,6 +409,35 @@ final class PcRemoteClient {
         return getPcFileListing(host, fingerprint, pin, "/v1/files" + query);
     }
 
+    static String createPcFolder(
+            String host, String fingerprint, String pin, String parent, String name
+    ) throws Exception {
+        JSONObject request = new JSONObject().put("parent", parent).put("name", name);
+        return mutatePcFiles(host, fingerprint, pin, "/v1/files/mkdir", request);
+    }
+
+    static String deletePcFile(
+            String host, String fingerprint, String pin, String path
+    ) throws Exception {
+        JSONObject request = new JSONObject().put("path", path);
+        return mutatePcFiles(host, fingerprint, pin, "/v1/files/delete", request);
+    }
+
+    static String uninstallPcApp(
+            String host, String fingerprint, String pin, String appId
+    ) throws Exception {
+        JSONObject request = new JSONObject().put("id", appId);
+        return mutatePcFiles(host, fingerprint, pin, "/v1/apps/uninstall", request);
+    }
+
+    private static String mutatePcFiles(
+            String host, String fingerprint, String pin, String endpoint,
+            JSONObject request
+    ) throws Exception {
+        return sendJson(host, fingerprint, pin, endpoint, request)
+                .optString("message", "PC operation completed.");
+    }
+
     static JSONObject searchPcFiles(
             String host, String fingerprint, String pin, String query, int offset
     ) throws Exception {
@@ -761,7 +790,7 @@ final class PcRemoteClient {
         }
         if (!normalized.matches("[0-9a-f]{64}")) {
             throw new IllegalArgumentException(
-                    "Enter the five-letter PC fingerprint code or full SHA-256 fingerprint."
+                    "Enter the short PC code printed by the receiver."
             );
         }
         if (!pin.matches("[0-9]{6}")) {

@@ -101,9 +101,15 @@ approval whenever sharing is started.
 The Android app groups its controls into Home, Screen, Camera, Files, Apps, and
 Power tabs. Existing phone-to-PC mirroring, phone-camera sharing, and shared
 phone-file access remain available in their respective tabs. On Linux X11, Screen offers secure live
-view, landscape full-screen, touch, navigation, and typing. Apps lists and
-launches installed desktop apps and can request graceful closure of open
-windows. Power can lock, wake, or request a one-time phone unlock of a locked
+view, landscape full-screen, touch, navigation, and typing. Files can browse,
+search, download, and upload within the PC home directory, create folders, and
+delete PC files or folders (including their contents). Apps lists and launches
+installed desktop apps, can request graceful closure of open windows, and can
+uninstall supported package-managed Linux apps. Removing Debian packages,
+system Flatpaks, or Snaps can prompt for authorization on the PC; manually
+installed apps that are not package-managed cannot be uninstalled through this
+control. PC file deletion and app uninstallation do not add an extra
+confirmation dialog in AL-LINK. Power can lock, wake, or request a one-time phone unlock of a locked
 Linux X11 session; Linux verifies the password. The password is sent only over
 the pinned TLS connection, never saved by AL-LINK, and failed attempts are
 rate-limited. Screen unlock requires the normal Linux authentication prompt.
@@ -131,12 +137,15 @@ before sending the password once.
 Apps provides fixed system,
 disk, network, and AL-LINK diagnostics; it does not accept arbitrary commands.
 **Wake PC** wakes the display while the PC is running and sends a same-LAN
-Wake-on-LAN magic packet if the PC remote service cannot be reached. Use
-**Sleep** or **Hibernate** in AL-LINK to cache the PC's Wi-Fi wake details
-before entering that power state. The PC's Wi-Fi adapter and NetworkManager
-profile must support and enable magic-packet wake; the phone must be on the
-same local network. Hibernation wake depends on firmware support and is not
-guaranteed.
+Wake-on-LAN magic packet if the PC remote service cannot be reached. AL-LINK
+caches the PC's Wi-Fi wake details before **Sleep**, **Hibernate**, and
+**Power off PC**, so you can try to power it on again from a full shutdown.
+This only works if the PC firmware and Wi-Fi adapter support wake from that
+power state, magic-packet wake is enabled for the active NetworkManager profile,
+and the phone is on the same local network. Firmware may disable Wi-Fi wake
+after full shutdown; some computers support wake from shutdown only over
+Ethernet or a dedicated remote-management feature. Hibernation wake is also
+firmware-dependent and is not guaranteed.
 Wake packets do not travel over Tailscale by themselves; remote wake requires
 an always-on device on the PC's LAN to relay them.
 
@@ -158,7 +167,8 @@ Uninstalling the Android app clears its saved connection and Keystore data.
 On the PC, run `cam credentials` to print the existing PC addresses, standby
 pairing PIN, remote PIN, and TLS fingerprint locally; no PINs are reset. Keep
 that terminal output private, then enter the address, port, and pairing PIN on
-Home and the remote PIN and five-letter fingerprint code under Screen. The
+Home and the remote PIN and short five-letter PC code under Screen. You do not
+need to enter the long SHA-256 hash for normal setup. The
 five-letter code is a lookup label, not a cryptographic fingerprint. Its first
 lookup uses the remote PIN over TLS before the full certificate fingerprint is
 pinned for later requests during that app session. For stronger first-connection

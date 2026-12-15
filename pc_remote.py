@@ -11,6 +11,7 @@ import pty
 import re
 import secrets
 import select
+import shlex
 import signal
 import shutil
 import ssl
@@ -430,6 +431,14 @@ class PcRemoteHandler(http.server.BaseHTTPRequestHandler):
             raise ValueError("Hidden files and parent-folder paths are not available.")
         home = pathlib.Path.home().resolve(strict=True)
         target = home.joinpath(*parts)
+        current = home
+        for part in parts:
+            current = current / part
+            try:
+                if stat.S_ISLNK(current.lstat().st_mode):
+                    raise ValueError("Symbolic links are not available in the PC file browser.")
+            except FileNotFoundError:
+                raise
         resolved = target.resolve(strict=True)
         try:
             resolved.relative_to(home)
@@ -438,6 +447,42 @@ class PcRemoteHandler(http.server.BaseHTTPRequestHandler):
         if resolved.is_symlink():
             raise ValueError("Symbolic links are not available in the PC file browser.")
         return resolved
+
+    @classmethod
+    def create_pc_folder(cls, parent_path, name):
+        if (not isinstance(name, str) or not name or name in (".", "..")
+                or name.startswith(".") or "/" in name or "\\" in name
+                or "\x00" in name or len(name.encode("utf-8")) > 255
+                or any(ord(char) < 32 or ord(char) == 127 for char in name)):
+            raise ValueError("Choose a visible folder name without path separators.")
+        parent = cls.resolve_pc_file_path(parent_path)
+        if not parent.is_dir():
+            raise ValueError("The selected PC location is not a folder.")
+        target = parent / name
+        try:
+            target.mkdir()
+        except FileExistsError:
+            raise FileExistsError(
+                "A file or folder with that name already exists on the PC."
+            ) from None
+        return f"Created folder {name} on the PC."
+
+    @classmethod
+    def delete_pc_file(cls, relative_path):
+        if not isinstance(relative_path, str) or not relative_path.strip():
+            raise ValueError("Select a PC file or folder to delete.")
+        target = cls.resolve_pc_file_path(relative_path)
+        home = pathlib.Path.home().resolve(strict=True)
+        if target == home:
+            raise ValueError("The PC home folder cannot be deleted.")
+        metadata = target.lstat()
+        if stat.S_ISDIR(metadata.st_mode):
+            shutil.rmtree(target)
+            return f"Deleted folder {target.name} and its contents from the PC."
+        if stat.S_ISREG(metadata.st_mode):
+            target.unlink()
+            return f"Deleted file {target.name} from the PC."
+        raise ValueError("Only regular files and folders can be deleted from the PC.")
 
     @classmethod
     def list_pc_files(cls, directory, offset=0):
@@ -636,6 +681,33 @@ class PcRemoteHandler(http.server.BaseHTTPRequestHandler):
             except (OSError, RuntimeError, ValueError) as error:
                 self.send_json(400, {"error": str(error)})
             return
+        if parsed_path.path in (
+                "/v1/files/mkdir", "/v1/files/delete", "/v1/apps/uninstall"):
+            if not self.authorized():
+                return
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= MAX_REQUEST:
+                    self.send_json(413, {"error": "Invalid input request size."})
+                    return
+                request = json.loads(self.rfile.read(size))
+                if not isinstance(request, dict):
+                    raise ValueError("Invalid PC operation request.")
+                if parsed_path.path == "/v1/files/mkdir":
+                    message = self.create_pc_folder(
+                        request.get("parent", ""), request.get("name")
+                    )
+                elif parsed_path.path == "/v1/files/delete":
+                    message = self.delete_pc_file(request.get("path"))
+                else:
+                    message = self.uninstall_desktop_app(request)
+                self.send_json(200, {"ok": True, "message": message})
+            except FileExistsError as error:
+                self.send_json(409, {"error": str(error)})
+            except (OSError, RuntimeError, ValueError, TypeError,
+                    json.JSONDecodeError, subprocess.SubprocessError) as error:
+                self.send_json(400, {"error": str(error)})
+            return
         if self.path not in (
                 "/v1/action", "/v1/apps/launch", "/v1/windows/close",
                 "/v1/unlock", "/v1/diagnostics", "/v1/password/change"):
@@ -761,7 +833,11 @@ class PcRemoteHandler(http.server.BaseHTTPRequestHandler):
         user_root = pathlib.Path.home() / ".local" / "share" / "applications"
         roots = [
             user_root,
+            pathlib.Path.home() / ".local" / "share" / "flatpak" / "exports"
+            / "share" / "applications",
             pathlib.Path("/usr/local/share/applications"),
+            pathlib.Path("/var/lib/flatpak/exports/share/applications"),
+            pathlib.Path("/var/lib/snapd/desktop/applications"),
             pathlib.Path("/usr/share/applications"),
         ]
         apps = {}
@@ -847,6 +923,169 @@ class PcRemoteHandler(http.server.BaseHTTPRequestHandler):
             start_new_session=True,
         )
         return f"Opened {matching['name']} on the PC."
+
+    @staticmethod
+    def run_privileged_desktop_command(arguments, operation):
+        pkexec = shutil.which("pkexec")
+        if pkexec is None:
+            raise RuntimeError(
+                f"Cannot {operation}: the PC's pkexec authorization tool is unavailable."
+            )
+        try:
+            result = subprocess.run(
+                [pkexec, *arguments],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=180,
+            )
+        except subprocess.TimeoutExpired as error:
+            raise RuntimeError(
+                f"PC authorization or {operation} timed out."
+            ) from error
+        if result.returncode != 0:
+            message = (result.stderr or result.stdout).strip()
+            raise RuntimeError(
+                message or f"PC authorization was cancelled or could not {operation}."
+            )
+
+    @classmethod
+    def uninstall_desktop_app(cls, request):
+        if not isinstance(request, dict):
+            raise ValueError("Invalid app uninstall request.")
+        app_id = request.get("id")
+        if not isinstance(app_id, str) or not re.fullmatch(
+                r"[A-Za-z0-9_.-]+", app_id):
+            raise ValueError("Invalid desktop app selection.")
+        app = next(
+            (entry for entry in cls.desktop_app_entries() if entry["id"] == app_id),
+            None,
+        )
+        if app is None:
+            raise ValueError("That app is no longer installed or available.")
+
+        app_path = pathlib.Path(app["path"])
+        flatpak_roots = (
+            pathlib.Path.home() / ".local" / "share" / "flatpak" / "exports"
+            / "share" / "applications",
+            pathlib.Path("/var/lib/flatpak/exports/share/applications"),
+        )
+        for root in flatpak_roots:
+            try:
+                app_path.relative_to(root)
+            except ValueError:
+                continue
+            flatpak = shutil.which("flatpak")
+            if flatpak is None:
+                raise RuntimeError("The PC's Flatpak uninstall tool is unavailable.")
+            reference = app_path.stem
+            if not re.fullmatch(r"[A-Za-z0-9_.-]+", reference):
+                raise ValueError("The Flatpak application ID is invalid.")
+            scope = "--user" if root == flatpak_roots[0] else "--system"
+            arguments = [
+                flatpak, "uninstall", scope, "--noninteractive",
+                "--delete-data", "--", reference,
+            ]
+            if scope == "--system":
+                cls.run_privileged_desktop_command(
+                    arguments, "uninstall the system Flatpak"
+                )
+            else:
+                result = subprocess.run(
+                    arguments, check=False, capture_output=True, text=True, timeout=180
+                )
+                if result.returncode != 0:
+                    raise RuntimeError(
+                        (result.stderr or result.stdout).strip()
+                        or "Could not uninstall the user Flatpak."
+                    )
+            return f"Uninstalled {app['name']} from the PC."
+
+        snap_root = pathlib.Path("/var/lib/snapd/desktop/applications")
+        try:
+            app_path.relative_to(snap_root)
+        except ValueError:
+            pass
+        else:
+            snap = shutil.which("snap")
+            if snap is None:
+                raise RuntimeError("The PC's Snap uninstall tool is unavailable.")
+            result = subprocess.run(
+                [snap, "list"], check=False, capture_output=True, text=True, timeout=15
+            )
+            if result.returncode != 0:
+                raise RuntimeError(
+                    result.stderr.strip() or "Could not inspect installed Snap apps."
+                )
+            installed_snaps = {
+                line.split()[0]
+                for line in result.stdout.splitlines()[1:]
+                if line.split()
+            }
+            stem = app_path.stem
+            candidates = [
+                name for name in installed_snaps if stem.startswith(name + "_")
+            ]
+            if not candidates:
+                raise ValueError("The Snap package for this desktop entry was not found.")
+            package = max(candidates, key=len)
+            cls.run_privileged_desktop_command(
+                [snap, "remove", "--purge", "--", package],
+                "uninstall the Snap",
+            )
+            return f"Uninstalled {app['name']} from the PC."
+
+        dpkg_query = shutil.which("dpkg-query")
+        apt_get = shutil.which("apt-get")
+        if dpkg_query is not None and apt_get is not None:
+            package_paths = [app_path]
+            try:
+                parser = configparser.ConfigParser(interpolation=None, strict=False)
+                with app_path.open(encoding="utf-8", errors="replace") as entry:
+                    parser.read_file(entry)
+                command = shlex.split(parser["Desktop Entry"].get("Exec", ""))
+                executable = next(
+                    (part for part in command if not part.startswith("%")), ""
+                )
+                if executable.startswith("/"):
+                    package_paths.append(pathlib.Path(executable))
+            except (OSError, KeyError, ValueError, configparser.Error):
+                pass
+
+            for package_path in package_paths:
+                owner = subprocess.run(
+                    [dpkg_query, "-S", "--", str(package_path)],
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                for line in owner.stdout.splitlines():
+                    package = line.split(": ", 1)[0]
+                    if not re.fullmatch(
+                            r"[a-z0-9][a-z0-9+.-]*(?::[a-z0-9][a-z0-9-]*)?",
+                            package):
+                        continue
+                    installed = subprocess.run(
+                        [
+                            dpkg_query, "-W", "-f=${db:Status-Status}", "--", package,
+                        ],
+                        check=False,
+                        capture_output=True,
+                        text=True,
+                        timeout=10,
+                    )
+                    if installed.returncode != 0 or installed.stdout.strip() != "installed":
+                        continue
+                    cls.run_privileged_desktop_command(
+                        [apt_get, "remove", "--assume-yes", "--", package],
+                        "uninstall the Debian package",
+                    )
+                    return f"Uninstalled {app['name']} from the PC."
+
+        raise ValueError(
+            f"{app['name']} was not installed through a supported package manager."
+        )
 
     @staticmethod
     def list_desktop_windows():
