@@ -20,7 +20,7 @@ the cloned directory, and run the installer:
 
 ```bash
 sudo apt update
-sudo apt install git ffmpeg xdotool openssl python3 python3-tk python3-gi python3-cairo \
+sudo apt install git ffmpeg xdotool openssl python3 python3-tk python3-qrcode python3-gi python3-cairo \
   gir1.2-gtk-3.0 gir1.2-gstreamer-1.0 gstreamer1.0-plugins-base \
   gstreamer1.0-plugins-good gstreamer1.0-plugins-bad \
   gstreamer1.0-libav x11-xserver-utils
@@ -41,9 +41,10 @@ For optional Android phone-camera streaming, install `adb` and `scrcpy` too
 This optional path does not use ADB. The Android companion APK is included in
 the checkout; run `bash install.sh` to install the receiver and APK. Rebuild
 the APK with `android/build-apk.sh` only when changing Android app source. Run
-`adb-cam mirror`; it prints the computer IP address, receiver port, a
-one-time six-digit PIN, and an APK download URL. Install **AL-LINK**, enter the
-printed IP, port, and PIN, then tap **Connect in standby**.
+`adb-cam mirror`; it prints setup QR codes for same-network and Tailscale
+addresses, plus manual connection details and an APK download URL. Install
+**AL-LINK**, scan a QR from Home and confirm, or enter the printed IP, port, and
+PIN manually, then tap **Connect in standby**.
 Use the mirror port (`28743`) in the app; standby pairing automatically uses
 port `28745`.
 The phone remains connected without sharing its display; tap **Start mirroring**
@@ -166,13 +167,20 @@ do not change a monitor's physical hardware brightness.
 Uninstalling the Android app clears its saved connection and Keystore data.
 On the PC, run `cam credentials` to print the existing PC addresses, standby
 pairing PIN, remote PIN, and TLS fingerprint locally; no PINs are reset. Keep
-that terminal output private, then enter the address, port, and pairing PIN on
-Home and the remote PIN and short five-letter PC code under Screen. You do not
+that terminal output private. Scan the same-network or Tailscale setup QR from
+Home with **Scan PC QR code** or use the phone camera to open AL-LINK and fill
+the connection and remote-control details, or enter them manually:
+the address, port, and pairing PIN on Home, then the remote PIN and short
+five-letter PC code under Screen. You do not
 need to enter the long SHA-256 hash for normal setup. The
 five-letter code is a lookup label, not a cryptographic fingerprint. Its first
 lookup uses the remote PIN over TLS before the full certificate fingerprint is
 pinned for later requests during that app session. For stronger first-connection
-verification, enter the full SHA-256 fingerprint instead.
+verification, enter the full SHA-256 fingerprint instead. The QR includes both
+PINs and the full TLS fingerprint; scan only a QR displayed by a PC you trust,
+and keep it private. QR scanning uses Google Play services; if it is unavailable
+on the phone, enter the details manually and continue using the five-letter
+code.
 The Home address field accepts a DNS name as well as an IPv4 address. With
 Tailscale connected on both devices, `cam credentials` also prints the PC's
 short Tailscale name and full MagicDNS name; use the short name first.
@@ -572,7 +580,7 @@ install the Linux dependencies and this repository:
 
 ```bash
 sudo apt update
-sudo apt install git ffmpeg python3 python3-tk python3-gi python3-cairo \
+sudo apt install git ffmpeg python3 python3-tk python3-qrcode python3-gi python3-cairo \
   gir1.2-gtk-3.0 gir1.2-gstreamer-1.0 gstreamer1.0-plugins-base \
   gstreamer1.0-plugins-good gstreamer1.0-plugins-bad x11-xserver-utils
 git clone https://github.com/al-nar/ADB_CAM.git

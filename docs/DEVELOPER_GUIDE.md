@@ -254,11 +254,18 @@ persistent foreground notification are required.
 2. `phone-mirror.py` loads or creates a six-digit pairing PIN and starts its
    mirror listener, standby listener, file transfer server, PC remote server,
    optional APK server, and local camera-control socket.
-3. The user enters the printed PC address, port `28743`, and pairing PIN in
-   Android Home.
-4. `PhonePresenceService` connects to port `28745` with a separate
+3. The receiver prints setup QR codes for available same-network and Tailscale
+   addresses. Scanning one with the in-app scanner or the phone camera opens
+   AL-LINK, fills in the address, mirror port, pairing PIN, remote PIN, and full
+   TLS fingerprint, then starts the standby connection. In-app scanning uses Google
+   Play services; manual entry remains supported on devices without it,
+   including the five-letter fingerprint code.
+4. The user can also run `cam credentials` to print recovery details and
+   same-network/Tailscale QR codes. QR contents include both PINs and are
+   sensitive; scan only a code shown by a trusted PC and keep it private.
+5. `PhonePresenceService` connects to port `28745` with a separate
    `CAMREC-PRESENCE/1` handshake, then exchanges `PING`/`PONG` heartbeats.
-5. On reconnection, the service uses bounded retry delays. It does not begin
+6. On reconnection, the service uses bounded retry delays. It does not begin
    screen sharing just because standby is connected.
 
 ### 4.2 Start direct phone screen mirroring

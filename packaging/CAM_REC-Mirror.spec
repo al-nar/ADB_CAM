@@ -11,7 +11,7 @@ a = Analysis(
         (str(ROOT_DIR / "direct-mirror.apk"), "."),
         (str(ROOT_DIR / "cam-rec-mirror.svg"), "."),
     ],
-    hiddenimports=["pc_remote"],
+    hiddenimports=["pc_pairing_qr", "pc_remote", "qrcode"],
     hookspath=[],
     hooksconfig={
         "gi": {"icons": [], "themes": [], "languages": []},

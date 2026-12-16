@@ -51,6 +51,11 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.view.inputmethod.InputMethodManager;
 
+import com.google.mlkit.vision.barcode.common.Barcode;
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanner;
+import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions;
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning;
+
 import java.util.ArrayList;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
@@ -68,7 +73,6 @@ public final class MainActivity extends Activity {
     private static final int REQUEST_PHONE_MIC_PERMISSION = 4110;
     private static final int REQUEST_PHONE_MIC_NOTIFICATIONS = 4111;
     private static final int PC_FILE_PAGE_SIZE = 200;
-    private static final int DEFAULT_MIRROR_PORT = 28743;
     static final String CAMERA_PREFERENCES = "camrec_camera";
     static final String CAMERA_REQUESTS_ENABLED = "camera_requests_enabled";
     private static final int BACKGROUND = Color.rgb(10, 18, 29);
@@ -81,7 +85,8 @@ public final class MainActivity extends Activity {
     private static final int WARNING = Color.rgb(246, 190, 113);
     private static final int BORDER = Color.rgb(64, 86, 112);
     private static final long SESSION_REFRESH_MS = 500;
-    private static final long POWER_STATUS_DISPLAY_MS = 10_000;
+    private static final long ACTION_STATUS_DISPLAY_MS = 5_000;
+    private static final long POWER_STATUS_DISPLAY_MS = ACTION_STATUS_DISPLAY_MS;
     private static final long PC_FILES_SEARCH_DEBOUNCE_MS = 350;
     private static final long PC_APPS_SEARCH_DEBOUNCE_MS = 350;
     private static final String[] TAB_LABELS = {
@@ -99,6 +104,8 @@ public final class MainActivity extends Activity {
     private Button enableControls;
     private Button connectButton;
     private Button disconnectButton;
+    private Button scanPairingQrButton;
+    private LinearLayout savedComputersContainer;
     private Button cameraAccessButton;
     private Button phoneFilesButton;
     private TextView phoneFilesStatus;
@@ -107,9 +114,16 @@ public final class MainActivity extends Activity {
     private final ArrayList<LinearLayout> tabButtons = new ArrayList<>();
     private final ArrayList<NavigationIconView> tabIcons = new ArrayList<>();
     private final ArrayList<TextView> tabLabels = new ArrayList<>();
+    private final java.util.ArrayDeque<Integer> tabHistory = new java.util.ArrayDeque<>();
+    private final java.util.Set<Button> pcMediaRequests = new java.util.HashSet<>();
     private FrameLayout pageHost;
     private int selectedTab;
+    private boolean tabHistoryReady;
+    private boolean navigatingBack;
     private TextView recorderControlStatus;
+    private final java.util.Map<Button, Runnable> pcMediaRepeatCallbacks =
+            new java.util.HashMap<>();
+    private final java.util.Set<Button> pcMediaHeldButtons = new java.util.HashSet<>();
     private EditText pcFingerprintInput;
     private EditText pcRemotePinInput;
     private ImageView pcScreenImage;
@@ -163,6 +177,7 @@ public final class MainActivity extends Activity {
     private final AtomicBoolean pcCameraHasFrame = new AtomicBoolean();
     private TextView pcPowerStatus;
     private Runnable pcPowerStatusClear;
+    private Runnable actionStatusClear;
     private EditText pcUnlockPasswordInput;
     private Button pcUnlockButton;
     private EditText pcLoginUsernameInput;
@@ -224,7 +239,7 @@ public final class MainActivity extends Activity {
                                     pcFullscreenButton.setEnabled(true);
                                     if (pcScreenHasFrame.compareAndSet(false, true)) {
                                         setPcScreenMessage(
-                                                "Secure live view · monitoring only",
+                                                "Live · view only",
                                                 ACCENT
                                         );
                                         try {
@@ -237,16 +252,16 @@ public final class MainActivity extends Activity {
                                                     WARNING
                                             );
                                         }
-                                        setStatus("Secure remote PC screen connected.", true);
+                                        setStatus("PC screen connected.", true);
                                         pcPowerStatus.setText(
-                                                "Secure session ready for confirmed PC actions."
+                                            "PC session ready."
                                         );
                                         pcPowerStatus.setTextColor(ACCENT);
                                     }
                                     if (pcScreenStatus.getText().toString()
                                             .startsWith("Connection interrupted")) {
                                         setPcScreenMessage(
-                                                "Secure live view reconnected · monitoring only",
+                                                "Live · view only",
                                                 ACCENT
                                         );
                                     }
@@ -266,18 +281,18 @@ public final class MainActivity extends Activity {
                         long retryDelay = pcScreenRetryDelayMs;
                         pcScreenRetryDelayMs = Math.min(15000, pcScreenRetryDelayMs * 2);
                         setPcScreenMessage(
-                                "Connection interrupted. Reconnecting automatically…",
+                                "Reconnecting…",
                                 WARNING
                         );
                         uiHandler.postDelayed(pcScreenRefresh, retryDelay);
                         return;
                     }
                     setPcScreenMessage(error == null
-                            ? "PC screen stream ended. Tap Start to reconnect."
+                            ? "Stream ended · tap to retry."
                             : PcRemoteClient.userMessage(error), WARNING);
                     pcScreenActive = false;
                     clearPcScreenFrames();
-                    pcScreenButton.setText("Start live PC screen");
+                    pcScreenButton.setText("View screen");
                     if (pcFullscreenButton != null) {
                         pcFullscreenButton.setEnabled(false);
                     }
@@ -386,9 +401,27 @@ public final class MainActivity extends Activity {
     private int pendingPort;
     private String displayedSessionState;
     private String displayedSessionMessage;
+    private String displayedPresenceStatus;
+    private boolean pairingScanActive;
+    private boolean savedComputersEmpty;
+    private com.google.android.gms.tasks.Task<Barcode> pairingScanTask;
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
     private final Runnable pcFilesSearchDebounce = this::searchPcFiles;
     private final Runnable pcAppsSearchDebounce = this::refreshPcApps;
+    private final Runnable pairingScanReturnRecovery = () -> {
+        if (pairingScanActive && !isFinishing() && !isDestroyed()) {
+            com.google.android.gms.tasks.Task<Barcode> task = pairingScanTask;
+            if (task != null && task.isComplete()) {
+                handlePairingScanResult(task);
+            } else {
+                finishPairingQrScan();
+                setStatus(
+                        "The scanner closed without returning the QR data. Try scanning again.",
+                        false
+                );
+            }
+        }
+    };
     private final Runnable sessionRefresh = new Runnable() {
         @Override
         public void run() {
@@ -409,22 +442,28 @@ public final class MainActivity extends Activity {
         SharedPreferences saved = getPreferences(MODE_PRIVATE);
         ConnectionStore.Credentials remembered = null;
         ConnectionStore.Draft draft = null;
+        ConnectionStore.Computer activeComputer = null;
         ConnectionStore.RemoteDraft remoteDraft = new ConnectionStore.RemoteDraft("", "");
         String restoreError = null;
         try {
             remembered = ConnectionStore.load(this);
             draft = ConnectionStore.loadDraft(this);
+            activeComputer = ConnectionStore.activeComputer(this);
         } catch (RuntimeException error) {
             restoreError = error.getMessage();
         }
-        String initialHost = draft != null && !draft.host.isEmpty()
+        String initialHost = activeComputer != null
+                ? activeComputer.host
+                : draft != null && !draft.host.isEmpty()
                 ? draft.host : remembered == null ? "" : remembered.host;
-        String initialPort = draft != null && !draft.port.isEmpty()
+        String initialPort = activeComputer != null
+                ? Integer.toString(activeComputer.port)
+                : draft != null && !draft.port.isEmpty()
                 ? draft.port
-                : remembered == null
-                        ? Integer.toString(DEFAULT_MIRROR_PORT)
-                        : Integer.toString(remembered.port);
-        String initialPin = draft != null && !draft.pin.isEmpty()
+                : remembered == null ? "" : Integer.toString(remembered.port);
+        String initialPin = activeComputer != null
+                ? activeComputer.pin
+                : draft != null && !draft.pin.isEmpty()
                 ? draft.pin
                 : remembered != null && initialHost.equals(remembered.host)
                         ? remembered.pin : "";
@@ -457,7 +496,7 @@ public final class MainActivity extends Activity {
         tabBar.setBackgroundColor(Color.rgb(8, 24, 31));
 
         pageHost = new FrameLayout(this);
-        pageHost.setPadding(dp(10), 0, dp(10), 0);
+        pageHost.setPadding(0, 0, 0, 0);
         pageHost.setClipToPadding(false);
         root.addView(pageHost, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
@@ -498,19 +537,75 @@ public final class MainActivity extends Activity {
                 ? saved.getInt("selected_tab", 0)
                 : savedInstanceState.getInt("selected_tab", saved.getInt("selected_tab", 0));
         selectTab(getIntent().getIntExtra("open_tab", restoredTab));
+        tabHistoryReady = true;
 
         LinearLayout content = homeContent;
-        TextView heading = text("Control your PC", 24, TEXT, true);
-        heading.setPadding(0, dp(16), 0, dp(4));
+        TextView heading = text("Your PC", 25, TEXT, true);
+        heading.setPadding(0, dp(12), 0, dp(10));
         content.addView(heading, matchWrap());
-        TextView intro = text("Connect once. Control the essentials from your phone.", 13, MUTED, false);
-        intro.setLineSpacing(dp(3), 1f);
-        intro.setPadding(0, 0, 0, dp(12));
-        content.addView(intro, matchWrap());
 
-        LinearLayout connectionCard = addCard(content, "01  ·  CONNECT",
-                "Reconnects automatically");
-        hostInput = addField(connectionCard, "PC address",
+        LinearLayout connectionCard = addCard(content, "", "");
+        savedComputersContainer = new LinearLayout(this);
+        savedComputersContainer.setOrientation(LinearLayout.VERTICAL);
+        connectionCard.addView(savedComputersContainer, matchWrap());
+        refreshSavedComputers();
+        connectButton = makeButton("Pair PC", ACCENT, Color.rgb(7, 29, 32));
+        LinearLayout.LayoutParams connectParams = matchWrap();
+        connectParams.topMargin = dp(8);
+        connectionCard.addView(connectButton, connectParams);
+        connectButton.setOnClickListener(view -> {
+            if (PhonePresenceService.isRunning() || MirrorService.isSessionActive()) {
+                disconnectFromComputer();
+            } else if (hostInput.getText().toString().trim().isEmpty()) {
+                scanPcPairingQr();
+            } else {
+                connectInStandby();
+            }
+        });
+        presenceStatus = text(restoreError == null
+                ? PhonePresenceService.getStatus()
+                : "Saved connection unavailable: " + restoreError, 13, MUTED, false);
+        presenceStatus.setGravity(Gravity.CENTER);
+        presenceStatus.setPadding(dp(4), dp(12), dp(4), dp(12));
+        connectionCard.addView(presenceStatus, matchWrap());
+        disconnectButton = makeButton("Disconnect", Color.rgb(37, 49, 58), TEXT);
+        disconnectButton.setVisibility(View.GONE);
+        disconnectButton.setOnClickListener(view -> disconnectFromComputer());
+        forgetConnectionButton = makeButton(
+                "Remove selected computer", Color.rgb(37, 49, 58), WARNING
+        );
+        forgetConnectionButton.setVisibility(View.GONE);
+
+        View connectionDivider = new View(this);
+        connectionDivider.setBackgroundColor(Color.rgb(48, 77, 89));
+        LinearLayout.LayoutParams connectionDividerParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(1)
+        );
+        connectionDividerParams.topMargin = dp(3);
+        connectionDividerParams.bottomMargin = dp(12);
+        connectionCard.addView(connectionDivider, connectionDividerParams);
+        scanPairingQrButton = makeButton("Scan QR", Color.TRANSPARENT, TEXT);
+        scanPairingQrButton.setAllCaps(false);
+        scanPairingQrButton.setVisibility(savedComputersEmpty ? View.GONE : View.VISIBLE);
+        connectionCard.addView(scanPairingQrButton, matchWrap());
+        scanPairingQrButton.setOnClickListener(view -> scanPcPairingQr());
+        Button manualSetupButton = makeButton("Manual setup", Color.TRANSPARENT, ACCENT);
+        manualSetupButton.setAllCaps(false);
+        LinearLayout.LayoutParams manualSetupButtonParams = matchWrap();
+        manualSetupButtonParams.topMargin = dp(8);
+        connectionCard.addView(manualSetupButton, manualSetupButtonParams);
+        LinearLayout manualSetupPanel = new LinearLayout(this);
+        manualSetupPanel.setOrientation(LinearLayout.VERTICAL);
+        manualSetupPanel.setVisibility(View.GONE);
+        LinearLayout.LayoutParams manualSetupPanelParams = matchWrap();
+        manualSetupPanelParams.topMargin = dp(8);
+        connectionCard.addView(manualSetupPanel, manualSetupPanelParams);
+        manualSetupButton.setOnClickListener(view -> {
+            boolean showManualSetup = manualSetupPanel.getVisibility() != View.VISIBLE;
+            manualSetupPanel.setVisibility(showManualSetup ? View.VISIBLE : View.GONE);
+            manualSetupButton.setText(showManualSetup ? "Cancel" : "Manual setup");
+        });
+        hostInput = addField(manualSetupPanel, "PC address",
                 initialHost,
                 android.text.InputType.TYPE_CLASS_TEXT
                         | android.text.InputType.TYPE_TEXT_VARIATION_URI);
@@ -519,7 +614,7 @@ public final class MainActivity extends Activity {
         connectionRow.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams rowParams = matchWrap();
         rowParams.topMargin = dp(12);
-        connectionCard.addView(connectionRow, rowParams);
+        manualSetupPanel.addView(connectionRow, rowParams);
         portInput = addField(connectionRow, "Port",
                 initialPort,
                 android.text.InputType.TYPE_CLASS_NUMBER, 1f);
@@ -536,7 +631,7 @@ public final class MainActivity extends Activity {
                 11, MUTED, false
         );
         pairingNote.setPadding(0, dp(5), 0, 0);
-        connectionCard.addView(pairingNote, matchWrap());
+        manualSetupPanel.addView(pairingNote, matchWrap());
         android.text.TextWatcher connectionDraftWatcher = new android.text.TextWatcher() {
             @Override
             public void beforeTextChanged(CharSequence value, int start, int count, int after) {}
@@ -550,45 +645,16 @@ public final class MainActivity extends Activity {
         hostInput.addTextChangedListener(connectionDraftWatcher);
         portInput.addTextChangedListener(connectionDraftWatcher);
         pinInput.addTextChangedListener(connectionDraftWatcher);
-        LinearLayout presenceActions = new LinearLayout(this);
-        presenceActions.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams presenceActionsParams = matchWrap();
-        presenceActionsParams.topMargin = dp(12);
-        connectionCard.addView(presenceActions, presenceActionsParams);
-        connectButton = makeButton("Connect", ACCENT, Color.rgb(7, 29, 32));
-        presenceActions.addView(connectButton, new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
-        ));
-        disconnectButton = makeButton("Disconnect", Color.rgb(37, 49, 58), TEXT);
-        LinearLayout.LayoutParams disconnectParams = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
-        );
-        disconnectParams.leftMargin = dp(8);
-        presenceActions.addView(disconnectButton, disconnectParams);
-        connectButton.setOnClickListener(view -> connectInStandby());
-        disconnectButton.setOnClickListener(view -> disconnectFromComputer());
-        forgetConnectionButton = makeButton(
-                "RM", Color.rgb(37, 49, 58), WARNING
-        );
-        LinearLayout.LayoutParams forgetConnectionParams = matchWrap();
-        forgetConnectionParams.topMargin = dp(8);
-        connectionCard.addView(forgetConnectionButton, forgetConnectionParams);
         forgetConnectionButton.setOnClickListener(view -> confirmForgetComputer());
-        presenceStatus = text(restoreError == null
-                ? PhonePresenceService.getStatus()
-                : "Saved connection unavailable: " + restoreError, 12, MUTED, false);
-        presenceStatus.setPadding(0, dp(10), 0, 0);
-        connectionCard.addView(presenceStatus, matchWrap());
 
-        LinearLayout phoneMicCard = addCard(content, "02  ·  PHONE MICROPHONE",
-                "Standalone audio source.");
-        phoneMicStatus = text("Start sharing on the phone only when you want to use its mic.",
-                12, MUTED, false);
-        phoneMicStatus.setPadding(0, 0, 0, dp(8));
+        LinearLayout phoneMicCard = addCard(content, "Phone microphone", "");
+        phoneMicStatus = text("Off", 12, MUTED, false);
+        phoneMicStatus.setPadding(0, 0, 0, dp(5));
         phoneMicCard.addView(phoneMicStatus, matchWrap());
-        phoneMicButton = makeButton("Start phone microphone", ACCENT, Color.rgb(7, 29, 32));
+        phoneMicButton = makeButton("Mic on", ACCENT, Color.rgb(7, 29, 32));
         phoneMicCard.addView(phoneMicButton, matchWrap());
         phoneMicButton.setOnClickListener(view -> togglePhoneMicrophone());
+        refreshPhoneMicrophoneState();
 
         LinearLayout phoneCameraCard = addCard(cameraContent, "PHONE CAMERA",
                 "Let the PC use your phone camera.");
@@ -649,24 +715,16 @@ public final class MainActivity extends Activity {
 
         LinearLayout controlsCard = addCard(screenContent, "PHONE CONTROLS", "");
         controlsStatus = text("", 13, MUTED, false);
-        controlsStatus.setPadding(0, dp(14), 0, dp(10));
+        controlsStatus.setPadding(0, dp(8), 0, dp(8));
         controlsCard.addView(controlsStatus, matchWrap());
         enableControls = makeButton("", CARD, TEXT);
         enableControls.setOnClickListener(view ->
                 startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
         controlsCard.addView(enableControls, matchWrap());
 
-        LinearLayout sessionCard = addCard(screenContent, "PHONE SCREEN SHARING",
-                "Approve screen sharing when you want to mirror.");
-        TextView pairingPersistenceNote = text(
-                ""
-                        ,
-                12, MUTED, false
-        );
-        pairingPersistenceNote.setPadding(0, 0, 0, dp(12));
-        sessionCard.addView(pairingPersistenceNote, matchWrap());
+        LinearLayout sessionCard = addCard(screenContent, "PHONE MIRROR", "");
         keepAwake = new CheckBox(this);
-        keepAwake.setText("Keep screen awake");
+        keepAwake.setText("Keep awake");
         keepAwake.setTextColor(TEXT);
         keepAwake.setTextSize(14);
         keepAwake.setButtonTintList(new ColorStateList(
@@ -678,7 +736,7 @@ public final class MainActivity extends Activity {
                 saved.edit().putBoolean("keep_awake", checked).apply());
         sessionCard.addView(keepAwake, matchWrap());
         includePhoneAudio = new CheckBox(this);
-        includePhoneAudio.setText("Stream phone microphone and app audio");
+        includePhoneAudio.setText("Phone audio");
         includePhoneAudio.setTextColor(TEXT);
         includePhoneAudio.setTextSize(14);
         includePhoneAudio.setButtonTintList(new ColorStateList(
@@ -689,20 +747,6 @@ public final class MainActivity extends Activity {
         includePhoneAudio.setOnCheckedChangeListener((button, checked) ->
                 saved.edit().putBoolean("include_phone_audio", checked).apply());
         sessionCard.addView(includePhoneAudio, matchWrap());
-        TextView microphoneNote = text(
-                "Off by default. Enable only when you want the PC to hear the phone mic "
-                        + "and eligible app audio.",
-                11, MUTED, false
-        );
-        microphoneNote.setPadding(dp(34), 0, 0, dp(10));
-        sessionCard.addView(microphoneNote, matchWrap());
-        TextView batteryNote = text(
-                "",
-                12, MUTED, false
-        );
-        batteryNote.setPadding(dp(34), 0, 0, dp(14));
-        sessionCard.addView(batteryNote, matchWrap());
-
         Button connectForMirroringButton = makeButton(
                 "Connect", CARD, TEXT
         );
@@ -723,25 +767,34 @@ public final class MainActivity extends Activity {
         sessionStatus.setPadding(0, dp(12), 0, 0);
         sessionCard.addView(sessionStatus, matchWrap());
 
-        LinearLayout pcScreenCard = addCard(screenContent, "REMOTE PC SCREEN",
-                "");
+        LinearLayout pcScreenCard = addCard(screenContent, "PC SCREEN", "");
         pcFingerprintInput = addField(
-                pcScreenCard, "PC code (5 letters)", "",
+                pcScreenCard, "PC code / SHA-256", "",
                 android.text.InputType.TYPE_CLASS_TEXT
                         | android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
         );
-        TextView fingerprintCodeNote = text(
-                "Enter the short code printed by the PC. The long SHA-256 hash is optional.",
-                11, MUTED, false
-        );
-        fingerprintCodeNote.setPadding(0, dp(3), 0, dp(7));
-        pcScreenCard.addView(fingerprintCodeNote, matchWrap());
+        pcFingerprintInput.setSingleLine(false);
+        pcFingerprintInput.setMaxLines(3);
+        pcFingerprintInput.setHorizontallyScrolling(false);
+        pcFingerprintInput.setMinHeight(dp(46));
+        pcFingerprintInput.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+        pcFingerprintInput.setTextSize(12);
+        pcFingerprintInput.setFilters(new android.text.InputFilter[]{
+                (source, start, end, dest, dstart, dend) -> {
+                    String input = source.subSequence(start, end).toString();
+                    String filtered = input.replace("\n", "").replace("\r", "");
+                    return input.equals(filtered) ? null : filtered;
+                }
+        });
         String savedFingerprint = getPreferences(MODE_PRIVATE)
                 .getString("pc_tls_fingerprint", "");
-        pcFingerprintInput.setText(remoteDraft.fingerprint.isEmpty()
-                ? savedFingerprint : remoteDraft.fingerprint);
+        pcFingerprintInput.setText(!remoteDraft.fingerprint.isEmpty()
+                ? remoteDraft.fingerprint
+                : activeComputer == null ? savedFingerprint : "");
         pcRemotePinInput = addField(
-                pcScreenCard, "PC remote PIN",
+                pcScreenCard, "Remote PIN",
                 remoteDraft.pin.isEmpty() && pcRemoteSessionPin != null
                         ? pcRemoteSessionPin : remoteDraft.pin,
                 android.text.InputType.TYPE_CLASS_NUMBER
@@ -761,11 +814,11 @@ public final class MainActivity extends Activity {
         };
         pcFingerprintInput.addTextChangedListener(remoteDraftWatcher);
         pcRemotePinInput.addTextChangedListener(remoteDraftWatcher);
-        pcScreenStatus = text("Live screen is view-only. Zoom is available in full screen.",
+        pcScreenStatus = text("View only · zoom full screen.",
                 12, MUTED, false);
         pcScreenStatus.setPadding(0, dp(8), 0, dp(8));
         pcScreenCard.addView(pcScreenStatus, matchWrap());
-        pcScreenButton = makeButton("Start live PC screen", ACCENT, Color.rgb(7, 29, 32));
+        pcScreenButton = makeButton("View screen", ACCENT, Color.rgb(7, 29, 32));
         pcScreenCard.addView(pcScreenButton, matchWrap());
         pcScreenButton.setOnClickListener(view -> togglePcScreen());
         pcFullscreenButton = makeButton("Full screen", CARD, TEXT);
@@ -784,26 +837,25 @@ public final class MainActivity extends Activity {
         );
         screenImageParams.topMargin = dp(10);
         pcScreenCard.addView(pcScreenImage, screenImageParams);
-        LinearLayout pcMediaCard = addCard(screenContent, "PC SOUND & DISPLAY",
-                "Adjust volume and brightness");
+        LinearLayout pcMediaCard = addCard(screenContent, "PC AUDIO & DISPLAY", "");
         LinearLayout pcVolumeRow = addActionRow(pcMediaCard);
-        addPcMediaControl(pcVolumeRow, "Volume −", "volume_down");
-        addPcMediaControl(pcVolumeRow, "Volume +", "volume_up");
+        addPcMediaControl(pcVolumeRow, "Vol −", "volume_down");
+        addPcMediaControl(pcVolumeRow, "Vol +", "volume_up");
         LinearLayout pcBrightnessRow = addActionRow(pcMediaCard);
-        addPcMediaControl(pcBrightnessRow, "Brightness −", "brightness_down");
-        addPcMediaControl(pcBrightnessRow, "Brightness +", "brightness_up");
-        pcMediaStatus = text("Connect the secure PC session to adjust the PC.", 12, MUTED, false);
+        addPcMediaControl(pcBrightnessRow, "Bright −", "brightness_down");
+        addPcMediaControl(pcBrightnessRow, "Bright +", "brightness_up");
+        pcMediaStatus = text("Connect to control PC.", 12, MUTED, false);
         pcMediaStatus.setPadding(0, dp(7), 0, 0);
         pcMediaCard.addView(pcMediaStatus, matchWrap());
-        LinearLayout pcLocationCard = addCard(screenContent, "PC LOCATION", "");
-        pcLocationButton = makeButton("Find PC location", CARD, TEXT);
+        LinearLayout pcLocationCard = addCard(screenContent, "LOCATION", "");
+        pcLocationButton = makeButton("Find PC", CARD, TEXT);
         pcLocationCard.addView(pcLocationButton, matchWrap());
         pcLocationButton.setOnClickListener(view -> findPcLocation());
-        pcLocationStatus = text("Location has not been requested.", 12, MUTED, false);
+        pcLocationStatus = text("Not requested.", 12, MUTED, false);
         pcLocationStatus.setTextIsSelectable(true);
         pcLocationStatus.setPadding(0, dp(8), 0, 0);
         pcLocationCard.addView(pcLocationStatus, matchWrap());
-        pcLocationGoogleMapsButton = makeButton("Open in Google Maps", CARD, TEXT);
+        pcLocationGoogleMapsButton = makeButton("Open maps", CARD, TEXT);
         pcLocationGoogleMapsButton.setVisibility(View.GONE);
         pcLocationCard.addView(pcLocationGoogleMapsButton, matchWrap());
         pcLocationGoogleMapsButton.setOnClickListener(
@@ -1079,7 +1131,7 @@ public final class MainActivity extends Activity {
         statusCard.addView(statusIndicator, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ));
-        status = text("Ready. This phone can remember your PC.", 11, MUTED, false);
+        status = text("Ready", 11, MUTED, false);
         status.setPadding(dp(10), 0, 0, 0);
         statusCard.addView(status, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
@@ -1093,15 +1145,6 @@ public final class MainActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ));
 
-        Button setupGuide = makeButton("Setup guide", Color.TRANSPARENT, ACCENT);
-        setupGuide.setOnClickListener(view -> showSetupGuide());
-        LinearLayout.LayoutParams guideParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        );
-        guideParams.leftMargin = dp(10);
-        guideParams.rightMargin = dp(10);
-        guideParams.topMargin = dp(7);
-        homeContent.addView(setupGuide, guideParams);
         View navigationDivider = new View(this);
         navigationDivider.setBackgroundColor(Color.rgb(30, 55, 66));
         LinearLayout.LayoutParams dividerParams = new LinearLayout.LayoutParams(
@@ -1144,6 +1187,7 @@ public final class MainActivity extends Activity {
         selectTab(selectedTab);
         refreshControlsState();
         refreshSessionState();
+        handlePairingIntent(getIntent());
     }
 
     private void addHeader(LinearLayout parent) {
@@ -1165,7 +1209,7 @@ public final class MainActivity extends Activity {
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
         ));
         brand.addView(text("AL-LINK", 15, TEXT, true), matchWrap());
-        brand.addView(text("DIRECT MIRROR", 9, MUTED, true), matchWrap());
+        brand.addView(text("REMOTE PC CONTROL", 9, MUTED, true), matchWrap());
         connectionBadge = text("●  Connected", 9, ACCENT, true);
         connectionBadge.setGravity(Gravity.CENTER);
         connectionBadge.setPadding(dp(9), dp(6), dp(9), dp(6));
@@ -1185,7 +1229,7 @@ public final class MainActivity extends Activity {
         scroll.setVisibility(View.GONE);
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(2), dp(4), dp(2), dp(12));
+        content.setPadding(dp(8), dp(4), dp(8), dp(12));
         scroll.addView(content, new ScrollView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ));
@@ -1199,6 +1243,12 @@ public final class MainActivity extends Activity {
     private void selectTab(int index) {
         if (index < 0 || index >= tabPages.size()) {
             index = 0;
+        }
+        if (tabHistoryReady && !navigatingBack && index != selectedTab) {
+            tabHistory.push(selectedTab);
+            if (tabHistory.size() > 32) {
+                tabHistory.removeLast();
+            }
         }
         selectedTab = index;
         getPreferences(MODE_PRIVATE).edit().putInt("selected_tab", index).apply();
@@ -1248,6 +1298,26 @@ public final class MainActivity extends Activity {
         setIntent(intent);
         if (intent != null && intent.hasExtra("open_tab")) {
             selectTab(intent.getIntExtra("open_tab", 0));
+        }
+        handlePairingIntent(intent);
+    }
+
+    @Override
+    public void onBackPressed() {
+        while (!tabHistory.isEmpty()) {
+            int previousTab = tabHistory.pop();
+            if (previousTab != selectedTab && previousTab >= 0
+                    && previousTab < tabPages.size()) {
+                navigatingBack = true;
+                selectTab(previousTab);
+                navigatingBack = false;
+                return;
+            }
+        }
+        if (selectedTab != 0) {
+            navigatingBack = true;
+            selectTab(0);
+            navigatingBack = false;
         }
     }
 
@@ -1628,7 +1698,7 @@ public final class MainActivity extends Activity {
         pcScreenActive = true;
         pcScreenRetryDelayMs = 1200;
         pcScreenHasFrame.set(false);
-        pcScreenButton.setText("Stop live PC screen");
+        pcScreenButton.setText("Stop");
         setPcScreenMessage("Connecting securely to the PC…", WARNING);
         uiHandler.removeCallbacks(pcScreenRefresh);
         uiHandler.post(pcScreenRefresh);
@@ -1639,7 +1709,7 @@ public final class MainActivity extends Activity {
         uiHandler.removeCallbacks(pcScreenRefresh);
         clearPcScreenFrames();
         if (pcScreenButton != null) {
-            pcScreenButton.setText("Start live PC screen");
+            pcScreenButton.setText("View screen");
         }
         if (pcFullscreenButton != null) {
             pcFullscreenButton.setEnabled(false);
@@ -2621,18 +2691,100 @@ public final class MainActivity extends Activity {
             params.leftMargin = dp(8);
         }
         row.addView(button, params);
+        button.setContentDescription(label + ", hold to repeat");
         button.setOnClickListener(view -> adjustPcMedia(action, button));
+        installPcMediaRepeat(button, action);
+    }
+
+    private void installPcMediaRepeat(Button button, String action) {
+        final boolean[] holding = {false};
+        final boolean[] repeated = {false};
+        final Runnable[] repeatTask = new Runnable[1];
+        repeatTask[0] = () -> {
+            if (!holding[0] || !pcMediaHeldButtons.contains(button)
+                    || currentPcSessionPin().isEmpty()) {
+                return;
+            }
+            repeated[0] = true;
+            adjustPcMedia(action, button);
+            uiHandler.postDelayed(repeatTask[0], 350);
+        };
+        pcMediaRepeatCallbacks.put(button, repeatTask[0]);
+        button.setOnTouchListener((view, event) -> {
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    holding[0] = true;
+                    repeated[0] = false;
+                    button.setPressed(true);
+                    pcMediaHeldButtons.add(button);
+                    uiHandler.postDelayed(repeatTask[0], 450);
+                    return true;
+                case MotionEvent.ACTION_UP:
+                    holding[0] = false;
+                    pcMediaHeldButtons.remove(button);
+                    uiHandler.removeCallbacks(repeatTask[0]);
+                    button.setPressed(false);
+                    if (!repeated[0]) {
+                        adjustPcMedia(action, button);
+                    }
+                    return true;
+                case MotionEvent.ACTION_CANCEL:
+                    holding[0] = false;
+                    pcMediaHeldButtons.remove(button);
+                    uiHandler.removeCallbacks(repeatTask[0]);
+                    button.setPressed(false);
+                    return true;
+                default:
+                    return true;
+            }
+        });
+    }
+
+    private void stopPcMediaRepeat(Button button) {
+        pcMediaHeldButtons.remove(button);
+        Runnable repeat = pcMediaRepeatCallbacks.get(button);
+        if (repeat != null) {
+            uiHandler.removeCallbacks(repeat);
+        }
+    }
+
+    private String formatPcMediaResult(String action, String result) {
+        if (!action.startsWith("volume_") || result == null
+                || !result.startsWith("PC output volume set to ")) {
+            return result;
+        }
+        java.util.regex.Matcher levels = java.util.regex.Pattern.compile(
+                "^PC output volume set to ((?:\\d+%\\s*,\\s*)+\\d+%)\\.?$"
+        ).matcher(result.trim());
+        if (!levels.matches()) {
+            return result;
+        }
+        java.util.regex.Matcher values = java.util.regex.Pattern.compile("(\\d+)%")
+                .matcher(levels.group(1));
+        int total = 0;
+        int count = 0;
+        while (values.find()) {
+            total += Integer.parseInt(values.group(1));
+            count++;
+        }
+        if (count < 2) {
+            return result;
+        }
+        int average = Math.round((float) total / count);
+        return "PC output volume set to " + average + "%.";
     }
 
     private void adjustPcMedia(String action, Button button) {
         String pin = currentPcSessionPin();
         if (pin.isEmpty()) {
-            pcMediaStatus.setText("Connect the secure PC session first.");
+            pcMediaStatus.setText("Connect first.");
             pcMediaStatus.setTextColor(WARNING);
             return;
         }
-        button.setEnabled(false);
-        pcMediaStatus.setText("Adjusting PC…");
+        if (!pcMediaRequests.add(button)) {
+            return;
+        }
+        pcMediaStatus.setText("Adjusting…");
         pcMediaStatus.setTextColor(MUTED);
         String host = hostInput.getText().toString().trim();
         String fingerprint = pcFingerprintInput.getText().toString().trim();
@@ -2651,18 +2803,24 @@ public final class MainActivity extends Activity {
                 String output = result;
                 Exception error = failure;
                 runOnUiThread(() -> {
+                    pcMediaRequests.remove(button);
                     if (isFinishing() || isDestroyed() || pcMediaStatus == null) {
                         return;
                     }
-                    button.setEnabled(true);
                     pcMediaStatus.setText(error == null
-                            ? output : PcRemoteClient.userMessage(error));
+                            ? formatPcMediaResult(action, output)
+                            : PcRemoteClient.userMessage(error));
                     pcMediaStatus.setTextColor(error == null ? ACCENT : WARNING);
+                    if (error == null && output != null
+                            && (output.contains("already at its maximum")
+                                    || output.contains("already at its minimum"))) {
+                        stopPcMediaRepeat(button);
+                    }
                 });
             });
         } catch (java.util.concurrent.RejectedExecutionException error) {
-            button.setEnabled(true);
-            pcMediaStatus.setText("PC sound/display controls are unavailable.");
+            pcMediaRequests.remove(button);
+            pcMediaStatus.setText("Unavailable.");
             pcMediaStatus.setTextColor(WARNING);
         }
     }
@@ -3381,12 +3539,12 @@ public final class MainActivity extends Activity {
     private void findPcLocation() {
         String pin = currentPcSessionPin();
         if (pin.isEmpty()) {
-            pcLocationStatus.setText("Connect the secure PC session first.");
+            pcLocationStatus.setText("Connect first.");
             pcLocationStatus.setTextColor(WARNING);
             return;
         }
         pcLocationButton.setEnabled(false);
-        pcLocationStatus.setText("Requesting a one-time location fix from the PC…");
+        pcLocationStatus.setText("Finding PC…");
         pcLocationStatus.setTextColor(MUTED);
         String host = hostInput.getText().toString().trim();
         String fingerprint = pcFingerprintInput.getText().toString().trim();
@@ -3439,7 +3597,7 @@ public final class MainActivity extends Activity {
             });
         } catch (java.util.concurrent.RejectedExecutionException error) {
             pcLocationButton.setEnabled(true);
-            pcLocationStatus.setText("PC location is unavailable.");
+            pcLocationStatus.setText("Unavailable.");
             pcLocationStatus.setTextColor(WARNING);
         }
     }
@@ -3967,10 +4125,15 @@ public final class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (pairingScanActive) {
+            uiHandler.removeCallbacks(pairingScanReturnRecovery);
+            uiHandler.postDelayed(pairingScanReturnRecovery, 1_500);
+        }
         refreshPhoneMicrophoneState();
         if (controlsStatus != null) {
             refreshControlsState();
             refreshSessionState();
+            refreshSavedComputers();
             uiHandler.removeCallbacks(sessionRefresh);
             uiHandler.post(sessionRefresh);
         }
@@ -3979,6 +4142,11 @@ public final class MainActivity extends Activity {
     @Override
     protected void onPause() {
         uiHandler.removeCallbacks(sessionRefresh);
+        for (Runnable repeat : pcMediaRepeatCallbacks.values()) {
+            uiHandler.removeCallbacks(repeat);
+        }
+        pcMediaRepeatCallbacks.clear();
+        pcMediaHeldButtons.clear();
         if (pcUnlockPasswordInput != null) {
             pcUnlockPasswordInput.getText().clear();
         }
@@ -3995,6 +4163,9 @@ public final class MainActivity extends Activity {
     protected void onDestroy() {
         unregisterReceiver(manualDisconnectReceiver);
         uiHandler.removeCallbacks(pcFilesSearchDebounce);
+        uiHandler.removeCallbacks(pairingScanReturnRecovery);
+        pairingScanActive = false;
+        cancelActionStatusClear();
         cancelPcPowerStatusClear();
         cancelPcLoginStatusClear();
         stopPcScreen();
@@ -4060,6 +4231,15 @@ public final class MainActivity extends Activity {
             return;
         }
         try {
+            ConnectionStore.Computer active = ConnectionStore.activeComputer(this);
+            if (active != null) {
+                String host = hostInput.getText().toString().trim();
+                String portText = portInput.getText().toString().trim();
+                if (!active.host.equalsIgnoreCase(host)
+                        || !Integer.toString(active.port).equals(portText)) {
+                    return;
+                }
+            }
             ConnectionStore.saveRemoteDraft(
                     this,
                     pcFingerprintInput.getText().toString(),
@@ -4072,11 +4252,9 @@ public final class MainActivity extends Activity {
 
     private void refreshControlsState() {
         boolean enabled = isPhoneControlsEnabled();
-        controlsStatus.setText(enabled
-                ? "Ready  ·  controls enabled"
-                : "Off  ·  mirroring works without controls.");
+        controlsStatus.setText(enabled ? "On" : "Off");
         controlsStatus.setTextColor(enabled ? ACCENT : WARNING);
-        enableControls.setText(enabled ? "Manage phone controls" : "Enable phone controls");
+        enableControls.setText(enabled ? "Manage" : "Enable controls");
     }
 
     private void refreshSessionState() {
@@ -4104,20 +4282,20 @@ public final class MainActivity extends Activity {
         stopButton.setEnabled(active && !stopping);
         stopButton.setAlpha(active && !stopping ? 1f : 0.55f);
         if (capturePending) {
-            sessionStatus.setText("Waiting for audio/screen-sharing approval…");
+            sessionStatus.setText("Approve sharing…");
             sessionStatus.setTextColor(WARNING);
         } else if (MirrorService.STATE_CONNECTED.equals(state)) {
-            sessionStatus.setText("Connected · sharing live.");
+            sessionStatus.setText("Sharing");
             sessionStatus.setTextColor(ACCENT);
         } else if (MirrorService.STATE_CONNECTING.equals(state)
                 || MirrorService.STATE_STARTING.equals(state)) {
-            sessionStatus.setText("Connecting to your computer…");
+            sessionStatus.setText("Connecting…");
             sessionStatus.setTextColor(WARNING);
         } else if (MirrorService.STATE_RECONNECTING.equals(state)) {
-            sessionStatus.setText("Connection lost · trying to reconnect…");
+            sessionStatus.setText("Reconnecting…");
             sessionStatus.setTextColor(WARNING);
         } else if (stopping) {
-            sessionStatus.setText("Stopping screen sharing…");
+            sessionStatus.setText("Stopping…");
             sessionStatus.setTextColor(WARNING);
         } else {
             sessionStatus.setText("Not sharing");
@@ -4144,6 +4322,16 @@ public final class MainActivity extends Activity {
     private void refreshPresenceState() {
         boolean connected = PhonePresenceService.isConnected();
         String message = PhonePresenceService.getStatus();
+        if (!PhonePresenceService.isRunning() && !connected
+                && message.startsWith("Not connected to a computer")) {
+            message = "Offline";
+        }
+        if (displayedPresenceStatus != null
+                && !message.equals(displayedPresenceStatus)
+                && (PhonePresenceService.isRunning() || connected)) {
+            setStatus(message, connected);
+        }
+        displayedPresenceStatus = message;
         if (connectionBadge != null) {
             connectionBadge.setText(connected ? "●  Connected" : "○  Offline");
             connectionBadge.setTextColor(connected ? ACCENT : MUTED);
@@ -4158,12 +4346,21 @@ public final class MainActivity extends Activity {
         presenceStatus.setText(message);
         presenceStatus.setTextColor(connected ? ACCENT : MUTED);
         refreshPhoneMicrophoneState();
-        connectButton.setEnabled(!PhonePresenceService.isRunning()
-                && !MirrorService.isSessionActive());
-        connectButton.setAlpha(connectButton.isEnabled() ? 1f : 0.55f);
-        disconnectButton.setEnabled(PhonePresenceService.isRunning()
-                || MirrorService.isSessionActive() || ConnectionStore.hasSavedConnection(this));
-        disconnectButton.setAlpha(disconnectButton.isEnabled() ? 1f : 0.55f);
+        boolean connectionRunning = PhonePresenceService.isRunning();
+        boolean hasAddress = hostInput != null
+                && !hostInput.getText().toString().trim().isEmpty();
+        connectButton.setText(connectionRunning || MirrorService.isSessionActive()
+                ? "Disconnect" : hasAddress ? "Connect" : "Pair PC");
+        connectButton.setEnabled(true);
+        connectButton.setAlpha(1f);
+        boolean canDisconnect = PhonePresenceService.isRunning()
+                || MirrorService.isSessionActive();
+        disconnectButton.setVisibility(View.GONE);
+        disconnectButton.setEnabled(canDisconnect);
+        scanPairingQrButton.setText(connected ? "Add PC" : "Scan QR");
+        scanPairingQrButton.setVisibility(
+                savedComputersEmpty ? View.GONE : View.VISIBLE
+        );
         boolean hasSavedConnection = ConnectionStore.hasSavedConnection(this);
         forgetConnectionButton.setEnabled(hasSavedConnection);
         forgetConnectionButton.setAlpha(hasSavedConnection ? 1f : 0.55f);
@@ -4185,19 +4382,186 @@ public final class MainActivity extends Activity {
         recorderControlStatus.setTextColor(connected ? ACCENT : MUTED);
     }
 
+    private void refreshSavedComputers() {
+        if (savedComputersContainer == null) {
+            return;
+        }
+        savedComputersContainer.removeAllViews();
+        ArrayList<ConnectionStore.Computer> computers;
+        try {
+            computers = ConnectionStore.listComputers(this);
+        } catch (RuntimeException error) {
+            savedComputersContainer.addView(text(
+                    "Could not load saved computers: " + error.getMessage(),
+                    12, WARNING, false
+            ), matchWrap());
+            return;
+        }
+        if (computers.isEmpty()) {
+            savedComputersEmpty = true;
+            TextView emptyState = text(
+                    "No PC paired",
+                    12, MUTED, false
+            );
+            emptyState.setPadding(0, 0, 0, dp(4));
+            savedComputersContainer.addView(emptyState, matchWrap());
+            if (scanPairingQrButton != null) {
+                scanPairingQrButton.setVisibility(View.GONE);
+            }
+            return;
+        }
+        savedComputersEmpty = false;
+        if (scanPairingQrButton != null) {
+            scanPairingQrButton.setVisibility(View.VISIBLE);
+        }
+        String activeId = "";
+        try {
+            ConnectionStore.Computer active = ConnectionStore.activeComputer(this);
+            if (active != null) {
+                activeId = active.id;
+            }
+        } catch (RuntimeException error) {
+            setStatus("Could not identify the selected PC: " + error.getMessage(), false);
+        }
+        for (ConnectionStore.Computer computer : computers) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            boolean selected = computer.id.equals(activeId);
+            row.setPadding(dp(12), dp(9), dp(6), dp(9));
+            row.setBackground(rounded(
+                    selected ? FIELD : Color.argb(110, 10, 19, 31),
+                    dp(17),
+                    selected ? ACCENT : BORDER
+            ));
+            LinearLayout.LayoutParams rowParams = matchWrap();
+            rowParams.topMargin = dp(7);
+            savedComputersContainer.addView(row, rowParams);
+
+            TextView selectedIcon = text(selected ? "✓" : "○", 20,
+                    selected ? ACCENT : MUTED, true);
+            selectedIcon.setGravity(Gravity.CENTER);
+            row.addView(selectedIcon, new LinearLayout.LayoutParams(dp(38), dp(42)));
+            LinearLayout details = new LinearLayout(this);
+            details.setOrientation(LinearLayout.VERTICAL);
+            details.setPadding(dp(8), 0, 0, 0);
+            row.addView(details, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+            ));
+            String computerName = computer.host.split("\\.")[0];
+            if (!computerName.isEmpty()) {
+                computerName = computerName.substring(0, 1).toUpperCase(Locale.ROOT)
+                        + computerName.substring(1);
+            }
+            TextView name = text(computerName, 16, TEXT, true);
+            details.addView(name, matchWrap());
+            details.addView(text(computer.host, 12, MUTED, false), matchWrap());
+            row.setOnClickListener(view -> connectSavedComputer(computer));
+
+            Button menu = makeButton("···", Color.TRANSPARENT, TEXT);
+            menu.setAllCaps(false);
+            menu.setTextSize(20);
+            menu.setMinWidth(dp(44));
+            menu.setContentDescription("Options for " + computer.host);
+            row.addView(menu, new LinearLayout.LayoutParams(
+                    dp(48), ViewGroup.LayoutParams.MATCH_PARENT
+            ));
+            menu.setOnClickListener(view -> {
+                android.widget.PopupMenu popup =
+                        new android.widget.PopupMenu(MainActivity.this, menu);
+                popup.getMenu().add("Remove computer").setOnMenuItemClickListener(item -> {
+                    confirmRemoveComputer(computer);
+                    return true;
+                });
+                popup.show();
+            });
+        }
+    }
+
+    private void connectSavedComputer(ConnectionStore.Computer computer) {
+        try {
+            ConnectionStore.selectComputer(this, computer.id);
+            pcRemoteSessionPin = computer.remotePin.isEmpty() ? null : computer.remotePin;
+            hostInput.setText(computer.host);
+            portInput.setText(Integer.toString(computer.port));
+            pinInput.setText(computer.pin);
+            pcFingerprintInput.setText(computer.remoteDraftFingerprint);
+            pcRemotePinInput.setText(
+                    computer.remoteDraftPin.isEmpty()
+                            ? computer.remotePin : computer.remoteDraftPin
+            );
+            refreshSavedComputers();
+            connectInStandby();
+        } catch (RuntimeException error) {
+            setStatus("Could not select this PC: " + error.getMessage(), false);
+        }
+    }
+
+    private void confirmRemoveComputer(ConnectionStore.Computer computer) {
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("Remove " + computer.host + "?")
+                .setMessage("This removes its saved pairing and PC-specific security details "
+                        + "from this phone.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Remove", (dialog, which) -> removeComputer(computer))
+                .show();
+    }
+
+    private void removeComputer(ConnectionStore.Computer computer) {
+        try {
+            ConnectionStore.Computer active = ConnectionStore.activeComputer(this);
+            boolean removingActive = active != null && active.id.equals(computer.id);
+            if (removingActive) {
+                stopPcScreen();
+                stopPcCamera();
+                if (MirrorService.isSessionActive()) {
+                    MirrorService.requestStop(this);
+                }
+                if (PhonePresenceService.isRunning()) {
+                    PhonePresenceService.disconnect(this);
+                }
+            }
+            ConnectionStore.removeComputer(this, computer.id);
+            ConnectionStore.Computer selected = ConnectionStore.activeComputer(this);
+            if (selected == null) {
+                pcRemoteSessionPin = null;
+                getPreferences(MODE_PRIVATE).edit().remove("pc_tls_fingerprint").apply();
+                hostInput.setText("");
+                portInput.setText("");
+                pinInput.setText("");
+                pcFingerprintInput.setText("");
+                pcRemotePinInput.setText("");
+            } else if (removingActive) {
+                pcRemoteSessionPin = selected.remotePin.isEmpty()
+                        ? null : selected.remotePin;
+                getPreferences(MODE_PRIVATE).edit().remove("pc_tls_fingerprint").apply();
+                hostInput.setText(selected.host);
+                portInput.setText(Integer.toString(selected.port));
+                pinInput.setText(selected.pin);
+                pcFingerprintInput.setText(selected.remoteDraftFingerprint);
+                pcRemotePinInput.setText(selected.remoteDraftPin.isEmpty()
+                        ? selected.remotePin : selected.remoteDraftPin);
+            }
+            refreshSavedComputers();
+            refreshSessionState();
+            setStatus("Removed " + computer.host + " from saved computers.", true);
+        } catch (RuntimeException error) {
+            setStatus("Could not remove the saved PC: " + error.getMessage(), false);
+        }
+    }
+
     private void refreshPhoneMicrophoneState() {
         if (phoneMicButton == null || phoneMicStatus == null) {
             return;
         }
         boolean active = PhoneAudioService.isRunning();
-        phoneMicButton.setText(active ? "Stop phone microphone" : "Start phone microphone");
+        phoneMicButton.setText(active ? "Mic off" : "Mic on");
         phoneMicButton.setBackground(rounded(
                 active ? Color.rgb(103, 53, 54) : ACCENT, dp(12), Color.TRANSPARENT
         ));
         phoneMicButton.setTextColor(active ? TEXT : Color.rgb(7, 29, 32));
         phoneMicStatus.setText(active
-                ? "Microphone sharing is active. The ongoing notification has a Stop control."
-                : "This sends mic to paired PC.");
+                ? "On · sending to PC" : "Off");
         phoneMicStatus.setTextColor(active ? WARNING : MUTED);
     }
 
@@ -4315,9 +4679,10 @@ public final class MainActivity extends Activity {
         new android.app.AlertDialog.Builder(this)
                 .setTitle("Quick setup")
                 .setMessage(
-                        "1. Start AL-LINK on your PC. Enter its address and PIN, then connect.\n\n"
-                        + "2. The phone remembers this PC securely and reconnects until you tap "
-                        + "Disconnect.\n\n"
+                        "1. Start AL-LINK on your PC and scan its setup QR code. You can also "
+                        + "enter the address and PIN manually.\n\n"
+                        + "2. Saved computers appear on Home. Tap one to reconnect, or remove "
+                        + "it when you no longer need it.\n\n"
                         + "3. Approve screen sharing when asked. Enable Accessibility controls "
                         + "only if you want PC taps and typing."
                 )
@@ -4363,16 +4728,222 @@ public final class MainActivity extends Activity {
             return;
         }
         try {
-            ConnectionStore.save(this, settings.host, settings.port, settings.pin);
+            ConnectionStore.save(
+                    this,
+                    settings.host,
+                    settings.port,
+                    settings.pin,
+                    pcFingerprintInput.getText().toString().trim(),
+                    pcRemotePinInput.getText().toString().trim()
+            );
+            refreshSavedComputers();
             PhonePresenceService.start(
                     this, settings.host, settings.pin,
                     getSharedPreferences(CAMERA_PREFERENCES, MODE_PRIVATE)
                             .getBoolean(CAMERA_REQUESTS_ENABLED, false)
             );
             refreshSessionState();
-            setStatus("Connected.", true);
+            setStatus("Connecting to " + settings.host + "…", false);
         } catch (RuntimeException error) {
             setStatus("Could not save or start the connection: " + error.getMessage(), false);
+        }
+    }
+
+    private void scanPcPairingQr() {
+        if (pairingScanActive) {
+            return;
+        }
+        pairingScanActive = true;
+        scanPairingQrButton.setEnabled(false);
+        scanPairingQrButton.setText("Scanning…");
+        setStatus("Scan the PC QR code.", true);
+        try {
+            GmsBarcodeScannerOptions options = new GmsBarcodeScannerOptions.Builder()
+                    .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
+                    .enableAutoZoom()
+                    .build();
+            GmsBarcodeScanner scanner = GmsBarcodeScanning.getClient(this, options);
+            pairingScanTask = scanner.startScan();
+            pairingScanTask.addOnCompleteListener(task ->
+                    runOnUiThread(() -> handlePairingScanResult(task)));
+        } catch (RuntimeException error) {
+            if (finishPairingQrScan()) {
+                showPairingError(
+                        "QR scanning is unavailable on this device. Try your phone camera "
+                                + "or enter the PC details manually."
+                                + errorSuffix(error)
+                );
+            }
+        }
+    }
+
+    private void handlePairingScanResult(
+            com.google.android.gms.tasks.Task<Barcode> task
+    ) {
+        if (!finishPairingQrScan()) {
+            return;
+        }
+        if (task.isSuccessful()) {
+            Barcode barcode = task.getResult();
+            String rawValue = barcode == null ? null : barcode.getRawValue();
+            if (rawValue == null || rawValue.trim().isEmpty()) {
+                showPairingError("The scanner returned no QR data. Try scanning again.");
+            } else {
+                connectFromPairingQr(rawValue);
+            }
+        } else if (task.isCanceled()) {
+            setStatus("QR scan cancelled.", true);
+        } else {
+            Exception error = task.getException();
+            showPairingError(
+                    "Could not scan the PC QR code. Check that Google Play services is "
+                            + "available, then try again or enter the PC details manually."
+                            + (error == null ? "" : errorSuffix(error))
+            );
+        }
+    }
+
+    private boolean finishPairingQrScan() {
+        if (!pairingScanActive) {
+            return false;
+        }
+        pairingScanActive = false;
+        pairingScanTask = null;
+        scanPairingQrButton.setEnabled(true);
+        scanPairingQrButton.setText(PhonePresenceService.isConnected() ? "Add PC" : "Scan QR");
+        return true;
+    }
+
+    private void handlePairingIntent(Intent intent) {
+        if (intent == null || !Intent.ACTION_VIEW.equals(intent.getAction())) {
+            return;
+        }
+        Uri data = intent.getData();
+        if (data == null || !"allink".equals(data.getScheme())) {
+            return;
+        }
+        setIntent(new Intent(this, MainActivity.class));
+        connectFromPairingQr(data.toString());
+    }
+
+    private void connectFromPairingQr(String rawValue) {
+        final PairingQrDetails details;
+        try {
+            details = parsePairingQr(rawValue);
+        } catch (IllegalArgumentException error) {
+            showPairingError(error.getMessage());
+            return;
+        }
+        try {
+            ConnectionStore.save(
+                    this, details.host, details.port, details.pairingPin,
+                    details.fingerprint, details.remotePin
+            );
+        } catch (RuntimeException error) {
+            showPairingError("Could not securely save this PC: " + error.getMessage());
+            return;
+        }
+        hostInput.setText(details.host);
+        portInput.setText(Integer.toString(details.port));
+        pinInput.setText(details.pairingPin);
+        pcFingerprintInput.setText(details.fingerprint);
+        pcRemotePinInput.setText(details.remotePin);
+        pcRemoteSessionPin = details.remotePin;
+        saveConnectionDraft();
+        saveRemoteDraft();
+        refreshSavedComputers();
+        setStatus("Setup code scanned and saved. Connecting to " + details.host + "…", true);
+        connectInStandby();
+    }
+
+    private void showPairingError(String message) {
+        setStatus(message, false);
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("PC QR code not accepted")
+                .setMessage(message)
+                .setPositiveButton("OK", null)
+                .show();
+    }
+
+    private static String errorSuffix(Exception error) {
+        String message = error.getLocalizedMessage();
+        return message == null || message.isEmpty() ? "" : "\n\n" + message;
+    }
+
+    private PairingQrDetails parsePairingQr(String rawValue) {
+        if (rawValue == null || rawValue.length() > 2048) {
+            throw new IllegalArgumentException("The QR code does not contain valid PC setup data.");
+        }
+        Uri uri = Uri.parse(rawValue);
+        if (!"allink".equals(uri.getScheme())) {
+            throw new IllegalArgumentException("The QR link does not use the AL-LINK scheme.");
+        }
+        if (!"pair".equals(uri.getHost())
+                || (uri.getPath() != null && !uri.getPath().isEmpty())) {
+            throw new IllegalArgumentException("The QR link is not an AL-LINK PC setup link.");
+        }
+        java.util.Set<String> queryNames = uri.getQueryParameterNames();
+        if (queryNames.size() != 6
+                || !queryNames.contains("v")
+                || !queryNames.contains("host")
+                || !queryNames.contains("port")
+                || !queryNames.contains("pairing_pin")
+                || !queryNames.contains("remote_pin")
+                || !queryNames.contains("fingerprint")) {
+            throw new IllegalArgumentException("This is not an AL-LINK PC setup QR code.");
+        }
+        String version = singleQueryValue(uri, "v");
+        String host = singleQueryValue(uri, "host");
+        String portText = singleQueryValue(uri, "port");
+        String pairingPin = singleQueryValue(uri, "pairing_pin");
+        String remotePin = singleQueryValue(uri, "remote_pin");
+        String fingerprint = singleQueryValue(uri, "fingerprint");
+        if (!"1".equals(version)) {
+            throw new IllegalArgumentException("This AL-LINK setup QR version is not supported.");
+        }
+        if (!isValidPcAddress(host)) {
+            throw new IllegalArgumentException("The QR code contains an invalid PC address.");
+        }
+        if (!portText.matches("[0-9]{1,5}")) {
+            throw new IllegalArgumentException("The QR code contains an invalid mirror port.");
+        }
+        int port = Integer.parseInt(portText);
+        if (port < 1 || port > 65535) {
+            throw new IllegalArgumentException("The QR code contains an invalid mirror port.");
+        }
+        if (!pairingPin.matches("[0-9]{6}") || !remotePin.matches("[0-9]{6}")) {
+            throw new IllegalArgumentException("The QR code contains an invalid PC PIN.");
+        }
+        if (!fingerprint.matches("[0-9a-f]{64}")) {
+            throw new IllegalArgumentException("The QR code contains an invalid TLS fingerprint.");
+        }
+        return new PairingQrDetails(host, port, pairingPin, remotePin, fingerprint);
+    }
+
+    private static String singleQueryValue(Uri uri, String key) {
+        java.util.List<String> values = uri.getQueryParameters(key);
+        if (values.size() != 1) {
+            throw new IllegalArgumentException("The QR code contains invalid setup data.");
+        }
+        return values.get(0);
+    }
+
+    private static final class PairingQrDetails {
+        final String host;
+        final int port;
+        final String pairingPin;
+        final String remotePin;
+        final String fingerprint;
+
+        PairingQrDetails(
+                String host, int port, String pairingPin, String remotePin,
+                String fingerprint
+        ) {
+            this.host = host;
+            this.port = port;
+            this.pairingPin = pairingPin;
+            this.remotePin = remotePin;
+            this.fingerprint = fingerprint;
         }
     }
 
@@ -4388,30 +4959,12 @@ public final class MainActivity extends Activity {
     }
 
     private void confirmForgetComputer() {
-        new android.app.AlertDialog.Builder(this)
-                .setTitle("Forget saved PC?")
-                .setMessage(
-                        "This disconnects the phone and erases the saved address and PIN. "
-                                + "You will need to enter them again to reconnect."
-                )
-                .setNegativeButton("Cancel", null)
-                .setPositiveButton("Forget PC", (dialog, which) -> forgetComputer())
-                .show();
-    }
-
-    private void forgetComputer() {
-        pcRemoteSessionPin = null;
-        if (pcRemotePinInput != null) {
-            pcRemotePinInput.setText("");
+        ConnectionStore.Computer active = ConnectionStore.activeComputer(this);
+        if (active == null) {
+            setStatus("There are no saved computers to remove.", false);
+            return;
         }
-        getPreferences(MODE_PRIVATE).edit().remove("pc_tls_fingerprint").apply();
-        stopPcScreen();
-        stopPcCamera();
-        if (MirrorService.isSessionActive()) {
-            MirrorService.requestStop(this);
-        }
-        PhonePresenceService.forget(this);
-        refreshSessionState();
+        confirmRemoveComputer(active);
     }
 
     private ConnectionSettings readConnectionSettings() {
@@ -4670,6 +5223,7 @@ public final class MainActivity extends Activity {
         if (pcPowerStatus != null) {
             pcPowerStatus.setText(message);
             pcPowerStatus.setTextColor(MUTED);
+            schedulePcPowerStatusClear(message);
         }
     }
 
@@ -4680,6 +5234,10 @@ public final class MainActivity extends Activity {
         }
         pcPowerStatus.setText(message);
         pcPowerStatus.setTextColor(color);
+        schedulePcPowerStatusClear(message);
+    }
+
+    private void schedulePcPowerStatusClear(String message) {
         Runnable clear = new Runnable() {
             @Override
             public void run() {
@@ -4707,6 +5265,7 @@ public final class MainActivity extends Activity {
         if (pcLoginStatus != null) {
             pcLoginStatus.setText(message);
             pcLoginStatus.setTextColor(MUTED);
+            schedulePcLoginStatusClear(message);
         }
     }
 
@@ -4717,6 +5276,10 @@ public final class MainActivity extends Activity {
         }
         pcLoginStatus.setText(message);
         pcLoginStatus.setTextColor(color);
+        schedulePcLoginStatusClear(message);
+    }
+
+    private void schedulePcLoginStatusClear(String message) {
         Runnable clear = new Runnable() {
             @Override
             public void run() {
@@ -4743,10 +5306,31 @@ public final class MainActivity extends Activity {
         if (status == null || statusIndicator == null) {
             return;
         }
+        cancelActionStatusClear();
         status.setText(message);
         int color = positive ? ACCENT : WARNING;
         status.setTextColor(color);
         statusIndicator.setTextColor(color);
+        Runnable clear = new Runnable() {
+            @Override
+            public void run() {
+                if (actionStatusClear == this && message.contentEquals(status.getText())) {
+                    status.setText("Ready");
+                    status.setTextColor(MUTED);
+                    statusIndicator.setTextColor(MUTED);
+                    actionStatusClear = null;
+                }
+            }
+        };
+        actionStatusClear = clear;
+        uiHandler.postDelayed(clear, ACTION_STATUS_DISPLAY_MS);
+    }
+
+    private void cancelActionStatusClear() {
+        if (actionStatusClear != null) {
+            uiHandler.removeCallbacks(actionStatusClear);
+            actionStatusClear = null;
+        }
     }
 
     private void addBrandWatermark(FrameLayout container) {

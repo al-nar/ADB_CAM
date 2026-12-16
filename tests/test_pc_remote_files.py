@@ -196,11 +196,37 @@ class PcRemoteFilesTest(unittest.TestCase):
             SimpleNamespace(),
         ]
         result = PcRemoteHandler.adjust_pc_volume(True)
-        self.assertIn("100%, 100%", result)
+        self.assertEqual(result, "PC output volume set to 100%.")
         self.assertEqual(
             run.call_args_list[1].args[0],
             ["/usr/bin/pactl", "set-sink-volume", "@DEFAULT_SINK@", "100%", "100%"],
         )
+
+    @patch("pc_remote.shutil.which", return_value="/usr/bin/pactl")
+    @patch("pc_remote.subprocess.run")
+    def test_pc_volume_reports_when_already_at_limit(self, run, _which):
+        run.return_value = SimpleNamespace(stdout=(
+            "Volume: front-left: 65536 / 100% / 0.00 dB, "
+            "front-right: 65536 / 100% / 0.00 dB"
+        ))
+
+        result = PcRemoteHandler.adjust_pc_volume(True)
+
+        self.assertIn("already at its maximum", result)
+        run.assert_called_once()
+
+    @patch("pc_remote.shutil.which", return_value="/usr/bin/pactl")
+    @patch("pc_remote.subprocess.run")
+    def test_pc_volume_reports_when_already_at_minimum(self, run, _which):
+        run.return_value = SimpleNamespace(stdout=(
+            "Volume: front-left: 0 / 0% / -inf dB, "
+            "front-right: 0 / 0% / -inf dB"
+        ))
+
+        result = PcRemoteHandler.adjust_pc_volume(False)
+
+        self.assertIn("already at its minimum", result)
+        run.assert_called_once()
 
     @patch("pc_remote.shutil.which", return_value="/usr/bin/xrandr")
     @patch("pc_remote.subprocess.run")
@@ -220,6 +246,32 @@ class PcRemoteFilesTest(unittest.TestCase):
             run.call_args_list[1].args[0],
             ["/usr/bin/xrandr", "--output", "eDP-1", "--brightness", "1.00"],
         )
+
+    @patch("pc_remote.shutil.which", return_value="/usr/bin/xrandr")
+    @patch("pc_remote.subprocess.run")
+    def test_pc_brightness_reports_when_already_at_limit(self, run, _which):
+        run.return_value = SimpleNamespace(stdout=(
+            "eDP-1 connected primary 1920x1080+0+0\n"
+            "        Brightness: 1.00\n"
+        ))
+
+        result = PcRemoteHandler.adjust_pc_brightness(True)
+
+        self.assertIn("already at its maximum", result)
+        run.assert_called_once()
+
+    @patch("pc_remote.shutil.which", return_value="/usr/bin/xrandr")
+    @patch("pc_remote.subprocess.run")
+    def test_pc_brightness_reports_when_already_at_minimum(self, run, _which):
+        run.return_value = SimpleNamespace(stdout=(
+            "eDP-1 connected primary 1920x1080+0+0\n"
+            "        Brightness: 0.10\n"
+        ))
+
+        result = PcRemoteHandler.adjust_pc_brightness(False)
+
+        self.assertIn("already at its minimum", result)
+        run.assert_called_once()
 
     @patch("pc_remote.time.sleep")
     @patch("pc_remote.subprocess.run")

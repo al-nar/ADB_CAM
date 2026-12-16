@@ -799,6 +799,7 @@ def main():
             get_or_create_pin,
             start_server as start_pc_remote_server,
         )
+        from pc_pairing_qr import print_pairing_qr
 
         pc_remote_pin = get_or_create_pin("pc-remote.pin")
         pc_remote_server = start_pc_remote_server(pc_remote_pin)
@@ -837,6 +838,22 @@ def main():
     print(f"PC remote TLS certificate SHA-256: {pc_remote_server.fingerprint}")
     print(f"PC remote session PIN: {pc_remote_pin}")
     print(f"Pairing PIN: {pin}")
+    if local_addresses:
+        print()
+        print_pairing_qr(
+            local_addresses[0], args.port, pin, pc_remote_pin,
+            pc_remote_server.fingerprint,
+            label=f"Same-network setup QR for {local_addresses[0]} "
+                  "(scan in AL-LINK; keep private):",
+        )
+    if tailnet_addresses:
+        print()
+        print_pairing_qr(
+            tailnet_addresses[0], args.port, pin, pc_remote_pin,
+            pc_remote_server.fingerprint,
+            label=f"Tailscale setup QR for {tailnet_addresses[0]} "
+                  "(scan in AL-LINK; keep private):",
+        )
     apk_path = pathlib.Path(__file__).with_name(APK_NAME)
     apk_server = start_apk_server(apk_path)
     if apk_server:

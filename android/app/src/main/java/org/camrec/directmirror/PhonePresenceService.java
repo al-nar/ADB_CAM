@@ -266,6 +266,7 @@ public final class PhonePresenceService extends Service {
     private volatile OutputStream activeOutput;
     private final AtomicBoolean fileOperationActive = new AtomicBoolean();
     private Thread connectionThread;
+    private volatile long connectionGeneration;
     private static volatile PhonePresenceService currentService;
 
     @Override
@@ -307,6 +308,7 @@ public final class PhonePresenceService extends Service {
             }
             stopService(new Intent(this, CameraStreamService.class));
             MirrorService.requestStop(this);
+            connectionGeneration++;
             running = false;
             closeSocket();
             connected = false;
@@ -345,8 +347,22 @@ public final class PhonePresenceService extends Service {
             stopSelf(startId);
             return START_NOT_STICKY;
         } else {
-            host = intent.getStringExtra("host");
-            pin = intent.getStringExtra("pin");
+            String nextHost = intent.getStringExtra("host");
+            String nextPin = intent.getStringExtra("pin");
+            boolean switchingComputer = running
+                    && (!java.util.Objects.equals(host, nextHost)
+                    || !java.util.Objects.equals(pin, nextPin));
+            if (running && !switchingComputer) {
+                return START_STICKY;
+            }
+            if (switchingComputer) {
+                connectionGeneration++;
+                running = false;
+                connected = false;
+                closeSocket();
+            }
+            host = nextHost;
+            pin = nextPin;
             cameraRequestsEnabled = intent.getBooleanExtra("camera_enabled", false);
         }
 
@@ -356,10 +372,6 @@ public final class PhonePresenceService extends Service {
             stopSelf(startId);
             return START_NOT_STICKY;
         }
-        if (running) {
-            return START_STICKY;
-        }
-
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(
@@ -381,7 +393,13 @@ public final class PhonePresenceService extends Service {
         running = true;
         connected = false;
         status = "Connecting to " + host + ":" + PORT + "…";
-        connectionThread = new Thread(this::connectLoop, "phone-presence");
+        long generation = ++connectionGeneration;
+        String connectionHost = host;
+        String connectionPin = pin;
+        connectionThread = new Thread(
+                () -> connectLoop(generation, connectionHost, connectionPin),
+                "phone-presence"
+        );
         connectionThread.start();
         return START_STICKY;
     }
@@ -457,27 +475,39 @@ public final class PhonePresenceService extends Service {
         }
     }
 
-    private void connectLoop() {
+    private void connectLoop(long generation, String connectionHost, String connectionPin) {
         long delay = RECONNECT_DELAY_MS;
-        while (running) {
+        while (isCurrentConnection(generation)) {
             boolean pairingRejected = false;
             try (Socket connection = new Socket()) {
+                if (!isCurrentConnection(generation)) {
+                    continue;
+                }
                 socket = connection;
-                connection.connect(new InetSocketAddress(host, PORT), 10000);
+                if (!isCurrentConnection(generation)) {
+                    continue;
+                }
+                connection.connect(new InetSocketAddress(connectionHost, PORT), 10000);
                 connection.setSoTimeout((int) (HEARTBEAT_INTERVAL_MS * 3));
                 connection.setTcpNoDelay(true);
                 OutputStream output = connection.getOutputStream();
+                if (!isCurrentConnection(generation)) {
+                    continue;
+                }
                 activeOutput = output;
                 String model = Base64.encodeToString(
                         Build.MODEL.getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP
                 );
-                output.write(("CAMREC-PRESENCE/1 " + pin + " " + model + "\n")
+                output.write(("CAMREC-PRESENCE/1 " + connectionPin + " " + model + "\n")
                         .getBytes(StandardCharsets.US_ASCII));
                 output.flush();
                 BufferedReader reader = new BufferedReader(
                         new InputStreamReader(connection.getInputStream(), StandardCharsets.US_ASCII)
                 );
                 String pairingResponse = reader.readLine();
+                if (!isCurrentConnection(generation)) {
+                    continue;
+                }
                 if (!"OK".equals(pairingResponse)) {
                     pairingRejected = true;
                     status = pairingResponse == null
@@ -486,11 +516,14 @@ public final class PhonePresenceService extends Service {
                                     + "). Check the PIN and receiver.";
                     throw new IOException(status);
                 }
+                if (!isCurrentConnection(generation)) {
+                    continue;
+                }
                 delay = RECONNECT_DELAY_MS;
                 connected = true;
-                status = "Connected to " + host + " · mirroring is off.";
+                status = "Connected to " + connectionHost + " · mirroring is off.";
                 publishStatus(status);
-                while (running && !connection.isClosed()) {
+                while (isCurrentConnection(generation) && !connection.isClosed()) {
                     synchronized (output) {
                         output.write("PING\n".getBytes(StandardCharsets.US_ASCII));
                         output.flush();
@@ -520,35 +553,47 @@ public final class PhonePresenceService extends Service {
                         Thread.sleep(HEARTBEAT_INTERVAL_MS);
                     } catch (InterruptedException error) {
                         Thread.currentThread().interrupt();
-                        running = false;
+                        if (isCurrentConnection(generation)) {
+                            running = false;
+                        }
                     }
                 }
             } catch (SocketTimeoutException error) {
-                status = "Computer connection timed out; reconnecting…";
-                Log.w(TAG, status, error);
+                if (isCurrentConnection(generation)) {
+                    status = "Computer connection timed out; reconnecting…";
+                    Log.w(TAG, status, error);
+                }
             } catch (IOException error) {
-                if (running) {
+                if (isCurrentConnection(generation)) {
                     if (!pairingRejected) {
                         status = "Computer unavailable; reconnecting…";
                     }
                     Log.w(TAG, status + " " + error.getMessage());
                 }
             } finally {
-                connected = false;
-                socket = null;
-                activeOutput = null;
+                if (isCurrentConnection(generation)) {
+                    connected = false;
+                    socket = null;
+                    activeOutput = null;
+                }
             }
-            if (running) {
+            if (isCurrentConnection(generation)) {
                 publishStatus(status);
                 try {
                     Thread.sleep(delay);
                 } catch (InterruptedException error) {
                     Thread.currentThread().interrupt();
-                    running = false;
+                    if (isCurrentConnection(generation)) {
+                        running = false;
+                    }
                 }
                 delay = Math.min(MAX_RECONNECT_DELAY_MS, delay * 2);
             }
         }
+    }
+
+    private boolean isCurrentConnection(long generation) {
+        return running && connectionGeneration == generation;
     }
 
     private void publishStatus(String message) {
@@ -574,6 +619,7 @@ public final class PhonePresenceService extends Service {
 
     @Override
     public void onDestroy() {
+        connectionGeneration++;
         running = false;
         connected = false;
         if (currentService == this) {

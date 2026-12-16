@@ -1689,6 +1689,9 @@ class PcRemoteHandler(http.server.BaseHTTPRequestHandler):
             raise RuntimeError("Could not read the PC's current output volume.")
         delta = 5 if increase else -5
         adjusted = [max(0, min(100, volume + delta)) for volume in channel_volumes]
+        if adjusted == channel_volumes:
+            limit = "maximum (100%)" if increase else "minimum (0%)"
+            return f"PC output volume is already at its {limit}."
         subprocess.run(
             [pactl, "set-sink-volume", "@DEFAULT_SINK@",
              *(f"{volume}%" for volume in adjusted)],
@@ -1697,8 +1700,8 @@ class PcRemoteHandler(http.server.BaseHTTPRequestHandler):
             text=True,
             timeout=5,
         )
-        output_levels = ", ".join(f"{volume}%" for volume in adjusted)
-        return f"PC output volume set to {output_levels}."
+        output_level = round(sum(adjusted) / len(adjusted))
+        return f"PC output volume set to {output_level}%."
 
     @staticmethod
     def adjust_pc_brightness(increase):
@@ -1743,6 +1746,9 @@ class PcRemoteHandler(http.server.BaseHTTPRequestHandler):
         )
         delta = 0.1 if increase else -0.1
         adjusted = max(0.1, min(1.0, selected["brightness"] + delta))
+        if adjusted == selected["brightness"]:
+            limit = "maximum (100%)" if increase else "minimum (10%)"
+            return f"PC screen brightness is already at its {limit}."
         subprocess.run(
             [xrandr, "--output", selected["name"], "--brightness", f"{adjusted:.2f}"],
             check=True,

@@ -9,6 +9,10 @@ if ! command -v python3 >/dev/null 2>&1 || ! python3 -m PyInstaller --version >/
     printf 'Python 3 and PyInstaller are required to build the Linux mirror package.\n' >&2
     exit 1
 fi
+if ! python3 -c 'import qrcode' >/dev/null 2>&1; then
+    printf 'The Python qrcode package is required; install python3-qrcode and retry.\n' >&2
+    exit 1
+fi
 
 mkdir -p "$OUTPUT_DIR"
 rm -rf "$OUTPUT_DIR/CAM_REC-Mirror"
@@ -23,11 +27,12 @@ python3 -m PyInstaller \
 cat > "$OUTPUT_DIR/AL-LINK-Mirror-Linux-README.txt" <<'EOF'
 AL-LINK Direct Phone Mirror (Linux x86_64)
 
-Run ./CAM_REC-Mirror from a terminal. The receiver prints its network address,
-mirror port (28743), standby port (28745), and saved pairing PIN. Enter
-these in the Android companion app and tap Connect in standby. Screen sharing
-starts only after you tap Start mirroring and approve Android's prompt. Keep
-this folder together; the executable uses files in _internal.
+Run ./CAM_REC-Mirror from a terminal. The receiver prints setup QR codes for
+same-network and Tailscale addresses. Scan one in AL-LINK Home to fill the
+connection details, then confirm. Manual entry remains available, including
+the five-letter PC fingerprint code. Screen sharing starts only after you tap
+Start mirroring and approve Android's prompt. Keep this folder together; the
+executable uses files in _internal.
 
 The Linux screen recorder can also request the phone camera without ADB.
 Grant Camera permission and enable desktop camera requests in AL-LINK, keep
@@ -35,8 +40,10 @@ the mirror receiver running, and allow inbound TCP port 28746. Android shows
 the camera indicator and a stop notification during capture.
 
 On Linux X11, the Android Screen tab can view and control the PC desktop over
-TLS on TCP port 28748. Verify the SHA-256 certificate fingerprint printed by
-the receiver on the phone before starting the live view.
+TLS on TCP port 28748. The setup QR includes both PINs and the full TLS
+fingerprint. Treat it as sensitive and scan only a code shown by a PC you trust.
+QR scanning uses Google Play services; manual entry remains available if it is
+not installed on the phone.
 
 Debian/Ubuntu runtime packages:
   libgtk-3-0 adwaita-icon-theme gir1.2-gtk-3.0 gir1.2-gstreamer-1.0

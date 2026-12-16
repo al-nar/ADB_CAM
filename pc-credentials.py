@@ -6,11 +6,16 @@ import json
 import subprocess
 import sys
 
+from pc_pairing_qr import print_pairing_qr
 from pc_remote import (
     certificate_files,
     get_or_create_fingerprint_alias,
     get_or_create_pin,
 )
+
+
+MIRROR_PORT = 28743
+TAILSCALE_NETWORK = ipaddress.ip_network("100.64.0.0/10")
 
 
 def local_addresses():
@@ -92,6 +97,29 @@ def main():
     print(f"PC TLS certificate SHA-256 fingerprint: {fingerprint}")
     print("Enter the address, port, and pairing PIN on Home; use the remote PIN")
     print("and 5-letter code in Screen for PC screen, camera, and location.")
+    local_hosts = [
+        address for _interface, address in addresses
+        if ipaddress.ip_address(address) not in TAILSCALE_NETWORK
+    ]
+    tailnet_hosts = [
+        address for _interface, address in addresses
+        if ipaddress.ip_address(address) in TAILSCALE_NETWORK
+    ]
+    if local_hosts:
+        print()
+        print_pairing_qr(
+            local_hosts[0], MIRROR_PORT, phone_pin, remote_pin, fingerprint,
+            label=f"Same-network setup QR for {local_hosts[0]} "
+                  "(scan in AL-LINK; keep private):",
+        )
+    tailnet_host = dns_name or (tailnet_hosts[0] if tailnet_hosts else None)
+    if tailnet_host:
+        print()
+        print_pairing_qr(
+            tailnet_host, MIRROR_PORT, phone_pin, remote_pin, fingerprint,
+            label=f"Tailscale setup QR for {tailnet_host} "
+                  "(scan in AL-LINK; keep private):",
+        )
     return 0
 
 

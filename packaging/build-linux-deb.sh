@@ -30,6 +30,7 @@ recorder_files=(
     phone-camera-bridge.py
     phone-audio.py
     pc-credentials.py
+    pc_pairing_qr.py
     pc_login_service.py
     pc_location.py
     pc_remote.py
@@ -68,7 +69,7 @@ Version: $VERSION
 Section: video
 Priority: optional
 Architecture: amd64
-Depends: ffmpeg, xdotool, openssl, python3, python3-tk, python3-gi, python3-cairo, gir1.2-gtk-3.0, gir1.2-gstreamer-1.0, gstreamer1.0-tools, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-plugins-bad, gstreamer1.0-libav, x11-xserver-utils, xfconf, libgtk-3-0, libglib2.0-0, libgstreamer1.0-0, libgstreamer-plugins-base1.0-0, libx11-6, libxext6, libxrender1, libxfixes3, libxcb1, libxkbcommon0, libfontconfig1, adwaita-icon-theme
+Depends: ffmpeg, xdotool, openssl, python3, python3-tk, python3-qrcode, python3-gi, python3-cairo, gir1.2-gtk-3.0, gir1.2-gstreamer-1.0, gstreamer1.0-tools, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-plugins-bad, gstreamer1.0-libav, x11-xserver-utils, xfconf, libgtk-3-0, libglib2.0-0, libgstreamer1.0-0, libgstreamer-plugins-base1.0-0, libx11-6, libxext6, libxrender1, libxfixes3, libxcb1, libxkbcommon0, libfontconfig1, adwaita-icon-theme
 Recommends: adb, scrcpy
 Maintainer: AL-LINK
 Description: AL-LINK Linux desktop recording and Android phone mirroring
