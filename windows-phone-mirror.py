@@ -1022,10 +1022,17 @@ def main():
 
     parser = argparse.ArgumentParser(description=APP_NAME)
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
+    parser.add_argument(
+        "--start-minimized",
+        action="store_true",
+        help="Start the receiver minimized to the Windows taskbar.",
+    )
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
         parser.error("port must be between 1 and 65535")
     app = PhoneMirror(args.port)
+    if args.start_minimized:
+        app.root.after_idle(app.root.iconify)
     app.root.mainloop()
     return 0
 

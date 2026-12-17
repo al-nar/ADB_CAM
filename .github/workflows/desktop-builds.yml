@@ -76,6 +76,9 @@ jobs:
           include PC screen/camera, files, apps, windows, media, diagnostics,
           password changes, location, Wake-on-LAN information, and power controls.
           Windows secure-desktop unlock and sign-in remain local-only.
+          The installer can start Phone Mirror minimized when the signed-in
+          Windows user starts a session. It cannot run interactively before
+          user sign-in.
           The phone mirror supports keyboard input, touch controls, scrolling,
           cutout mode, screenshots, and recording. Phone tools include apps,
           files, settings, ADB, and scrcpy.

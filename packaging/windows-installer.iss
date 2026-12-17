@@ -36,9 +36,11 @@ Name: "{group}\AL-LINK Phone Mirror"; Filename: "{app}\CAM_REC-Mirror.exe"
 Name: "{group}\AL-LINK Phone Controls"; Filename: "{app}\CAM_REC-Phone-Controls.exe"
 Name: "{autodesktop}\AL-LINK Screen Recorder"; Filename: "{app}\CAM_REC.exe"; Tasks: desktopicon
 Name: "{autodesktop}\AL-LINK Phone Mirror"; Filename: "{app}\CAM_REC-Mirror.exe"; Tasks: desktopicon
+Name: "{userstartup}\AL-LINK Phone Mirror"; Filename: "{app}\CAM_REC-Mirror.exe"; Parameters: "--start-minimized"; Tasks: startatlogin
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Shortcuts:"
+Name: "startatlogin"; Description: "Start Phone Mirror when I sign in to Windows (minimized)"; GroupDescription: "Startup:"; Flags: checkedonce
 Name: "firewall"; Description: "Allow AL-LINK phone connections through Windows Firewall (TCP 28743, 28745, 28747, 28748)"; GroupDescription: "Network access:"; Flags: checkedonce
 
 [Run]

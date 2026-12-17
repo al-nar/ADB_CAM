@@ -568,6 +568,12 @@ with multiple adapters, choose an APK download URL whose IP is reachable from
 the phone, and enter that same reachable address; for VirtualBox, do not use
 the NAT-only address.
 
+The installer offers to start **AL-LINK Phone Mirror** minimized whenever your
+Windows account signs in. It remains running while minimized, with its window
+available from the taskbar. This is a per-user startup option; Windows must
+first sign in, and closing the mirror window stops the receiver. It does not
+run before sign-in as a Windows service.
+
 The installer selects a Windows Firewall task by default; accept its UAC
 prompt to allow inbound TCP ports `28743`, `28745`, `28747`, and `28748` from
 the local subnet and Tailscale range. Uncheck the task to skip the rule. The
