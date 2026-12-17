@@ -2,3 +2,5 @@ av
 Pillow
 psutil
 sounddevice
+cryptography
+winrt-Windows.Devices.Geolocation

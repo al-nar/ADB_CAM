@@ -863,7 +863,11 @@ public final class MainActivity extends Activity {
         );
         LinearLayout loginCard = addCard(powerContent, "STARTUP LOGIN",
                 "");
-        TextView loginNote = text("", 11, MUTED, false);
+        TextView loginNote = text(
+                "Startup sign-in is available only through the optional Linux LightDM service. "
+                        + "Windows sign-in must be completed at the PC.",
+                11, MUTED, false
+        );
         loginNote.setPadding(0, 0, 0, dp(7));
         loginCard.addView(loginNote, matchWrap());
         pcLoginUsernameInput = addField(
@@ -900,7 +904,7 @@ public final class MainActivity extends Activity {
         loginCard.addView(pcLoginStatus, matchWrap());
 
         LinearLayout powerCard = addCard(powerContent, "PC POWER & ACCOUNT",
-                "Lock, wake, unlock, change your Linux password, or power off the PC.");
+                "Lock, wake, manage the PC account password, or control PC power.");
         TextView powerSetupNote = text(
                 "",
                 12, MUTED, false
@@ -911,7 +915,7 @@ public final class MainActivity extends Activity {
         addPcPowerButton(powerOffRow, "⏻  Power off PC", "poweroff", true);
         pcUnlockPasswordInput = addField(
                 powerCard,
-                "Linux password",
+                "PC account password",
                 "",
                 android.text.InputType.TYPE_CLASS_TEXT
                         | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
@@ -985,7 +989,7 @@ public final class MainActivity extends Activity {
         pcInstalledAppsSection.addView(installedAppsHeading, matchWrap());
         LinearLayout pcAppsSearchRow = addActionRow(pcInstalledAppsSection);
         pcAppsSearchInput = addCompactSearchField(
-                pcAppsSearchRow, "Search Linux apps",
+                pcAppsSearchRow, "Search PC apps",
                 android.text.InputType.TYPE_CLASS_TEXT
                         | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         );
@@ -2093,7 +2097,7 @@ public final class MainActivity extends Activity {
                 new android.app.AlertDialog.Builder(this)
                         .setTitle(label + "?")
                         .setMessage(switch (action) {
-                            case "lock" -> "Lock the PC. Unlock with your Linux password.";
+                            case "lock" -> "Lock the PC. Sign in at its lock screen to unlock.";
                             case "suspend" -> "Put the PC to sleep.";
                             case "hibernate" ->
                                     "Hibernate the PC. Wake support depends on its firmware.";
@@ -2119,10 +2123,9 @@ public final class MainActivity extends Activity {
         new android.app.AlertDialog.Builder(this)
                 .setTitle("Unlock the PC once?")
                 .setMessage(
-                        "The password will be sent over the pinned encrypted connection only "
-                                + "when Linux confirms the PC is locked. Linux checks it; AL-LINK "
-                                + "does not save it. Five failed attempts pause phone unlock "
-                                + "for five minutes."
+                        "The password is sent only over the pinned encrypted connection. "
+                                + "AL-LINK does not save it. Availability depends on the PC "
+                                + "receiver and desktop's lock-screen support."
                 )
                 .setNegativeButton("Cancel", (dialog, which) ->
                         pcUnlockPasswordInput.getText().clear())
@@ -2137,18 +2140,18 @@ public final class MainActivity extends Activity {
             return;
         }
         new android.app.AlertDialog.Builder(this)
-                .setTitle("Change Linux password")
+                .setTitle("Change PC account password")
                 .setMessage("AL-LINK will ask for your current password, then your new "
                         + "password, and then ask you to confirm it, like passwd.")
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Continue", (dialog, which) -> {
                     char[][] passwords = new char[3][];
                     requestPcPasswordInput(
-                            "Current Linux password", "Enter your current password.",
+                            "Current PC password", "Enter your current account password.",
                             value -> {
                                 passwords[0] = value;
                                 requestPcPasswordInput(
-                                        "New Linux password", "Enter your new password.",
+                                        "New PC password", "Enter your new account password.",
                                         newValue -> {
                                             passwords[1] = newValue;
                                             requestPcPasswordInput(
@@ -2631,7 +2634,7 @@ public final class MainActivity extends Activity {
             pcAppsStatus.setText("No desktop apps found.");
         } else if (visibleCount == 0) {
             pcAppsStatus.setText(filter.isEmpty()
-                    ? showHiddenPcApps ? "No hidden Linux apps." : "All Linux apps are hidden."
+                    ? showHiddenPcApps ? "No hidden PC apps." : "All PC apps are hidden."
                     : "No apps match this search.");
         } else {
             String count = visibleCount + " shown · " + total
@@ -3885,7 +3888,7 @@ public final class MainActivity extends Activity {
         appName.setSingleLine(true);
         appName.setEllipsize(android.text.TextUtils.TruncateAt.END);
         appLabels.addView(appName, matchWrap());
-        appLabels.addView(text("Linux app", 11, MUTED, false), matchWrap());
+        appLabels.addView(text("PC app", 11, MUTED, false), matchWrap());
         LinearLayout.LayoutParams labelsParams = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
         );

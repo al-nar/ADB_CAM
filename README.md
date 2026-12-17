@@ -47,6 +47,13 @@ addresses, plus manual connection details and an APK download URL. Install
 PIN manually, then tap **Connect in standby**.
 Use the mirror port (`28743`) in the app; standby pairing automatically uses
 port `28745`.
+
+To build a separate test install without updating the regular AL-LINK app, run
+`bash android/build-test-apk.sh`. It creates `testapk.apk` with package ID
+`org.camrec.directmirror.testapk` and app name **AL-LINK Test**. Install it
+with `adb install testapk.apk` or open the APK on the phone. Android treats
+this as a separate app; it does not replace or update **AL-LINK**.
+
 The phone remains connected without sharing its display; tap **Start mirroring**
 when you want to share, then approve Android's screen-capture prompt. On the
 same Wi-Fi, use the local IP. For different networks,
@@ -555,16 +562,24 @@ Open a new PowerShell window and run `camrec mirror` to start the receiver, or
 `camrec controls` to open the ADB tools. The installer includes ADB and
 scrcpy; authorize the phone before using ADB-based actions. The **AL-LINK Phone
 Mirror** window displays all detected IPv4 addresses, the mirror port
-(`28743`), standby port (`28745`), and the current pairing PIN. On computers
+(`28743`), standby port (`28745`), pairing PIN, and secure PC-control
+connection details (port `28748`, remote PIN, and fingerprint code). On computers
 with multiple adapters, choose an APK download URL whose IP is reachable from
 the phone, and enter that same reachable address; for VirtualBox, do not use
 the NAT-only address.
 
 The installer selects a Windows Firewall task by default; accept its UAC
-prompt to allow inbound TCP ports `28743`, `28745`, and `28747` from the local
-subnet and Tailscale range. Uncheck the task to skip the rule. The installer
-removes its rule when AL-LINK is uninstalled. The current Windows receiver
-does not yet provide the shared-file transfer service on port `28747`.
+prompt to allow inbound TCP ports `28743`, `28745`, `28747`, and `28748` from
+the local subnet and Tailscale range. Uncheck the task to skip the rule. The
+installer removes its rule when AL-LINK is uninstalled. The Windows mirror also
+starts the pinned-TLS PC remote receiver on port `28748` for PC screen/camera,
+files, apps, windows, media, diagnostics, password changes, location,
+Wake-on-LAN information, and supported power controls. Wake depends on adapter
+and firmware support. Windows Location must be enabled for location lookup.
+Password changes use Windows to verify the current account password; app
+uninstallers and UAC prompts may need confirmation on
+the PC. Windows protects sign-in with its secure desktop, so AL-LINK does not
+submit passwords to unlock or sign in to Windows; those actions remain local.
 
 The desktop installers package executables rather than readable `.py` files,
 but compiled Python can still be inspected or decompiled. This is not a

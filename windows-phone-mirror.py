@@ -7,6 +7,7 @@ from collections import deque
 import http.server
 import ipaddress
 import io
+import os
 import pathlib
 import secrets
 import socket
@@ -22,6 +23,13 @@ import av
 import psutil
 from PIL import Image, ImageTk
 from ui_branding import add_brand_watermark
+
+if os.name == "nt":
+    from windows_pc_remote import (
+        get_or_create_pin,
+        get_or_create_fingerprint_alias,
+        start_server as start_windows_pc_remote_server,
+    )
 
 
 APP_NAME = "AL-LINK Phone Mirror"
@@ -111,6 +119,19 @@ class PhoneMirror:
         self.waiting_status = ""
         self.apk_server = None
         self.pin = f"{secrets.randbelow(1_000_000):06d}"
+        self.pc_remote_server = None
+        self.pc_remote_pin = None
+        self.pc_remote_alias = None
+        if os.name == "nt":
+            try:
+                self.pc_remote_pin = get_or_create_pin("pc-remote.pin")
+                self.pc_remote_server = start_windows_pc_remote_server(self.pc_remote_pin)
+                self.pc_remote_alias = get_or_create_fingerprint_alias(
+                    self.pc_remote_server.fingerprint
+                )
+            except (OSError, RuntimeError, ValueError) as error:
+                self.root.after(0, messagebox.showerror,
+                                 "AL-LINK", f"Could not start Windows PC controls: {error}")
 
         self.build_ui()
         self.root.after(30, self.draw_frame)
@@ -325,6 +346,11 @@ class PhoneMirror:
             f"Waiting for phone · IPs: {ips} · Mirror port: {self.port} · "
             f"Standby port: {PRESENCE_PORT} · PIN: {self.pin}"
         )
+        if self.pc_remote_server is not None:
+            message += (
+                f"\nPC remote port: 28748 · Remote PIN: {self.pc_remote_pin} · "
+                f"Fingerprint code: {self.pc_remote_alias}"
+            )
         if self.apk_server is not None and addresses:
             apk_urls = ", ".join(
                 f"http://{address}:{APK_PORT}/direct-mirror.apk"
@@ -958,6 +984,9 @@ class PhoneMirror:
             return
         self.closed = True
         self.send_command("DISCONNECT")
+        if self.pc_remote_server is not None:
+            self.pc_remote_server.shutdown()
+            self.pc_remote_server.server_close()
         if self.connection:
             try:
                 self.connection.close()

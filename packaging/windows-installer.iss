@@ -39,10 +39,10 @@ Name: "{autodesktop}\AL-LINK Phone Mirror"; Filename: "{app}\CAM_REC-Mirror.exe"
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Shortcuts:"
-Name: "firewall"; Description: "Allow AL-LINK phone connections through Windows Firewall (TCP 28743, 28745, 28747)"; GroupDescription: "Network access:"; Flags: checkedonce
+Name: "firewall"; Description: "Allow AL-LINK phone connections through Windows Firewall (TCP 28743, 28745, 28747, 28748)"; GroupDescription: "Network access:"; Flags: checkedonce
 
 [Run]
-Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""if (-not (Get-NetFirewallRule -DisplayName 'AL-LINK Desktop Suite Phone Ports' -ErrorAction SilentlyContinue)) {{ New-NetFirewallRule -DisplayName 'AL-LINK Desktop Suite Phone Ports' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 28743,28745,28747 -RemoteAddress LocalSubnet,100.64.0.0/10 -Profile Any -ErrorAction Stop }}; Get-NetFirewallRule -DisplayName 'CAM_REC Desktop Suite Phone Ports' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue"""; Verb: runas; Flags: shellexec runhidden waituntilterminated; Tasks: firewall
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""if (-not (Get-NetFirewallRule -DisplayName 'AL-LINK Desktop Suite Phone Ports' -ErrorAction SilentlyContinue)) {{ New-NetFirewallRule -DisplayName 'AL-LINK Desktop Suite Phone Ports' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 28743,28745,28747,28748 -RemoteAddress LocalSubnet,100.64.0.0/10 -Profile Any -ErrorAction Stop }}; Get-NetFirewallRule -DisplayName 'CAM_REC Desktop Suite Phone Ports' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue"""; Verb: runas; Flags: shellexec runhidden waituntilterminated; Tasks: firewall
 Filename: "{app}\CAM_REC.exe"; Description: "Launch AL-LINK"; Flags: postinstall nowait skipifsilent
 
 [UninstallRun]

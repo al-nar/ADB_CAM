@@ -6,6 +6,18 @@ android {
     namespace 'org.camrec.directmirror'
     compileSdk 35
 
+    flavorDimensions += 'distribution'
+    productFlavors {
+        production {
+            dimension 'distribution'
+        }
+        staging {
+            dimension 'distribution'
+            applicationIdSuffix '.testapk'
+            versionNameSuffix '-testapk'
+        }
+    }
+
     defaultConfig {
         applicationId 'org.camrec.directmirror'
         minSdk 29

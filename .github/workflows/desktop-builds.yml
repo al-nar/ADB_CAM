@@ -44,7 +44,7 @@ jobs:
           python -m PyInstaller --clean --noconfirm --onefile --windowed --icon packaging/cam-rec-mirror.ico --name CAM_REC record-toggle-win.py
           python -m PyInstaller --noconfirm --onefile --icon packaging/cam-rec-mirror.ico --name record-toggle record-toggle-win.py
           python -m PyInstaller --noconfirm --onefile --icon packaging/cam-rec-mirror.ico --name camrec record-toggle-win.py
-          python -m PyInstaller --noconfirm --onefile --windowed --icon packaging/cam-rec-mirror.ico --collect-all av --collect-all PIL --collect-all psutil --collect-all sounddevice --collect-all _sounddevice_data --add-data "direct-mirror.apk;." --name CAM_REC-Mirror windows-phone-mirror.py
+          python -m PyInstaller --noconfirm --onefile --windowed --icon packaging/cam-rec-mirror.ico --collect-all av --collect-all PIL --collect-all psutil --collect-all sounddevice --collect-all _sounddevice_data --collect-all cryptography --collect-all winrt.windows.devices.geolocation --add-data "direct-mirror.apk;." --name CAM_REC-Mirror windows-phone-mirror.py
           python -m PyInstaller --noconfirm --onefile --windowed --icon packaging/cam-rec-mirror.ico --name CAM_REC-Phone-Controls rec-controls.py
       - name: Bundle Android platform tools and scrcpy
         shell: pwsh
@@ -71,11 +71,11 @@ jobs:
           camrec controls to open the phone tools from PowerShell.
           On Android, connect in standby over TCP 28745; screen sharing uses
           TCP 28743. The installer can add a Windows Firewall rule for TCP
-          ports 28743, 28745, and 28747, restricted to the local subnet and
-          Tailscale addresses. The Windows receiver does not yet provide file
-          transfers on port 28747.
-          Android's secure PC file, location, and sound/display controls
-          require the Linux PC remote receiver on port 28748.
+          ports 28743, 28745, 28747, and 28748, restricted to the local subnet
+          and Tailscale addresses. Windows remote controls use port 28748 and
+          include PC screen/camera, files, apps, windows, media, diagnostics,
+          password changes, location, Wake-on-LAN information, and power controls.
+          Windows secure-desktop unlock and sign-in remain local-only.
           The phone mirror supports keyboard input, touch controls, scrolling,
           cutout mode, screenshots, and recording. Phone tools include apps,
           files, settings, ADB, and scrcpy.

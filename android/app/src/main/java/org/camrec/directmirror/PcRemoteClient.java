@@ -225,7 +225,7 @@ final class PcRemoteClient {
                     host, fingerprint, pin, "/v1/unlock", request,
                     (int) TimeUnit.SECONDS.toMillis(30)
             )
-                    .optString("message", "Unlock request sent to Linux.");
+                    .optString("message", "Unlock request sent to the PC.");
         } finally {
             Arrays.fill(password, '\0');
             request.remove("password");
@@ -267,7 +267,7 @@ final class PcRemoteClient {
                     host, fingerprint, pin, "/v1/password/change", request,
                     (int) TimeUnit.SECONDS.toMillis(75)
             )
-                    .optString("message", "Linux changed the account password.");
+                    .optString("message", "The PC account password was changed.");
         } finally {
             Arrays.fill(currentPassword, '\0');
             Arrays.fill(newPassword, '\0');

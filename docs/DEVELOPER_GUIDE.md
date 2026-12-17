@@ -14,9 +14,9 @@ AL-LINK consists of:
 2. **Linux desktop receiver and recorder** — receives a direct Android screen
    stream, opens a GTK/GStreamer mirror window, optionally streams phone media
    to desktop recording, and serves PC-control endpoints.
-3. **Windows desktop companion** — provides a direct phone mirror and a
-   separate PC recording worker. Its recorder implementation is distinct from
-   the Linux shell/FFmpeg recorder.
+3. **Windows desktop companion** — provides a direct phone mirror, a pinned-TLS
+   PC remote API, and a separate PC recording worker. Its recorder and remote
+   implementations are distinct from the Linux shell/FFmpeg and X11 services.
 4. **Optional integrations** — ADB/scrcpy camera capture, standalone phone
    microphone capture, and an administrator-installed LightDM login service.
 
@@ -391,6 +391,7 @@ rec-*.py                           Linux recorder UI/helpers
 circle-cam.py                     Linux camera overlay renderer
 record-toggle-win.py              Windows recorder controller/worker
 windows-phone-mirror.py           Windows phone mirror implementation
+windows_pc_remote.py              Windows pinned-TLS PC remote API
 install.sh                        Linux user-local source installation
 install-windows.ps1               Windows installation
 packaging/                         Linux/Windows package definitions
@@ -408,7 +409,7 @@ not the loader.
 
 ```bash
 cd android
-./gradlew :app:assembleDebug
+./gradlew :app:assembleProductionDebug
 ```
 
 To also refresh the repository APK and the user-local receiver APK when
