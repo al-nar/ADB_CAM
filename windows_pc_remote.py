@@ -41,6 +41,7 @@ MAX_REQUEST = 16_384
 MAX_PC_FILE_DOWNLOAD_SIZE = 2 * 1024 * 1024 * 1024
 MAX_PC_FILE_SEARCH_SCANNED = 20_000
 MAX_PC_FILE_SEARCH_RESULTS = 1_000
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def _registry_value_exists(key, name):
@@ -83,6 +84,7 @@ def run_powershell(script, timeout=15):
         capture_output=True,
         text=True,
         timeout=timeout,
+        creationflags=NO_WINDOW,
     )
     if result.returncode:
         message = (result.stderr or result.stdout).strip()
@@ -487,7 +489,10 @@ class WindowsPcRemoteHandler(http.server.BaseHTTPRequestHandler):
                 "restart": ["shutdown", "/r", "/t", "0"],
                 "poweroff": ["shutdown", "/s", "/t", "0"],
             }
-            subprocess.run(commands[action], check=True, timeout=10)
+            subprocess.run(
+                commands[action], check=True, timeout=10,
+                creationflags=NO_WINDOW,
+            )
             return 200, f"Windows {action} was requested."
         if action == "password-settings":
             subprocess.Popen(
@@ -577,6 +582,7 @@ class WindowsPcRemoteHandler(http.server.BaseHTTPRequestHandler):
             stat_result = child.stat()
             entries.append({
                 "name": child.name,
+                "path": relative,
                 "directory": child.is_dir(),
                 "size": 0 if child.is_dir() else stat_result.st_size,
                 "location": relative,
@@ -626,7 +632,9 @@ class WindowsPcRemoteHandler(http.server.BaseHTTPRequestHandler):
                 relative = path.relative_to(home).as_posix()
                 matches.append({
                     "name": name,
+                    "path": relative,
                     "directory": path.is_dir(),
+                    "size": 0 if path.is_dir() else path.stat().st_size,
                     "location": (
                         "" if pathlib.PurePosixPath(relative).parent == pathlib.PurePosixPath(".")
                         else pathlib.PurePosixPath(relative).parent.as_posix()
@@ -721,8 +729,12 @@ class WindowsPcRemoteHandler(http.server.BaseHTTPRequestHandler):
                     "-vf", "scale=1280:-2",
                     "-q:v", "7", "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1",
                 ]
-            capture = subprocess.Popen(arguments, stdout=subprocess.PIPE,
-                                        stderr=subprocess.DEVNULL)
+            capture = subprocess.Popen(
+                arguments,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                creationflags=NO_WINDOW,
+            )
             frame = self.read_jpeg_frame(capture.stdout)
             self.send_response(200)
             self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
@@ -870,6 +882,7 @@ class WindowsPcRemoteHandler(http.server.BaseHTTPRequestHandler):
             capture_output=True,
             text=True,
             timeout=10,
+            creationflags=NO_WINDOW,
         )
         devices = re.findall(
             r'^\s*(?:\[[^\]]+\]\s*)?"([^"]+)"\s+\(video\)\s*$',
@@ -1433,7 +1446,8 @@ $found | ConvertTo-Json -Compress
             return "Interfaces:\n" + "\n".join(addresses[:200])
         if action == "camrec_status":
             process = subprocess.run(["tasklist", "/FI", "IMAGENAME eq CAM_REC-Mirror.exe"],
-                                     check=False, capture_output=True, text=True, timeout=5)
+                                     check=False, capture_output=True, text=True,
+                                     timeout=5, creationflags=NO_WINDOW)
             return "AL-LINK phone receiver:\n" + process.stdout.strip()[:3000]
         raise ValueError("That diagnostic action is not available.")
 

@@ -2,11 +2,12 @@ import io
 import json
 import pathlib
 import tempfile
+import threading
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from windows_pc_remote import WindowsPcRemoteHandler
+from windows_pc_remote import NO_WINDOW, WindowsPcRemoteHandler, run_powershell
 
 
 class WindowsPcRemoteFileTest(unittest.TestCase):
@@ -40,6 +41,10 @@ class WindowsPcRemoteFileTest(unittest.TestCase):
             [entry["name"] for entry in response["entries"]],
             ["folder", "visible.txt"],
         )
+        self.assertEqual(
+            [entry["path"] for entry in response["entries"]],
+            ["folder", "visible.txt"],
+        )
 
     def test_creates_and_deletes_files(self):
         message = WindowsPcRemoteHandler.create_pc_folder("", "new-folder")
@@ -54,6 +59,8 @@ class WindowsPcRemoteFileTest(unittest.TestCase):
         response = WindowsPcRemoteHandler.search_pc_files("needle")
         self.assertEqual(response["total"], 1)
         self.assertEqual(response["entries"][0]["name"], "needle.txt")
+        self.assertEqual(response["entries"][0]["path"], "folder/needle.txt")
+        self.assertEqual(response["entries"][0]["location"], "folder")
 
     def test_rejects_hidden_and_existing_uploads(self):
         with self.assertRaises(ValueError):
@@ -167,7 +174,8 @@ class WindowsPcRemoteFileTest(unittest.TestCase):
             "total": 1,
             "has_more": False,
             "entries": [{"name": "visible.txt", "directory": False,
-                         "size": 8, "location": "visible.txt"}],
+                         "size": 8, "path": "visible.txt",
+                         "location": "visible.txt"}],
         }
         handler = SimpleNamespace(
             path="/v1/files?path=&offset=0",
@@ -196,6 +204,41 @@ class WindowsPcRemoteFileTest(unittest.TestCase):
             device = WindowsPcRemoteHandler.get_camera_device()
 
         self.assertEqual(device, "Integrated Camera")
+
+    def test_powershell_runs_without_opening_a_console_window(self):
+        result = SimpleNamespace(returncode=0, stdout="", stderr="")
+        with patch("windows_pc_remote.subprocess.run",
+                   return_value=result) as run:
+            run_powershell("Write-Output test")
+
+        self.assertEqual(
+            run.call_args.kwargs["creationflags"],
+            NO_WINDOW,
+        )
+
+    def test_screen_capture_ffmpeg_runs_without_opening_a_console_window(self):
+        lock = threading.Lock()
+        lock.acquire()
+        process = SimpleNamespace(
+            poll=Mock(return_value=0),
+            stdout=SimpleNamespace(close=Mock()),
+        )
+        handler = SimpleNamespace(
+            ffmpeg_executable=lambda: "ffmpeg",
+            read_jpeg_frame=Mock(side_effect=RuntimeError("test stream stop")),
+            send_json=Mock(),
+        )
+        with (
+            patch("windows_pc_remote.subprocess.Popen",
+                  return_value=process) as popen,
+        ):
+            WindowsPcRemoteHandler.stream_mjpeg(handler, False, lock)
+
+        self.assertEqual(
+            popen.call_args.kwargs["creationflags"],
+            NO_WINDOW,
+        )
+        self.assertFalse(lock.locked())
 
     def test_msi_uninstall_uses_registered_product_code(self):
         app_id = "shortcut:C:\\Program Files\\Example\\Example.lnk"
