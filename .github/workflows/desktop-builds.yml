@@ -44,7 +44,7 @@ jobs:
           python -m PyInstaller --clean --noconfirm --onefile --windowed --icon packaging/cam-rec-mirror.ico --name CAM_REC record-toggle-win.py
           python -m PyInstaller --noconfirm --onefile --icon packaging/cam-rec-mirror.ico --name record-toggle record-toggle-win.py
           python -m PyInstaller --noconfirm --onefile --icon packaging/cam-rec-mirror.ico --name camrec record-toggle-win.py
-          python -m PyInstaller --noconfirm --onefile --windowed --icon packaging/cam-rec-mirror.ico --collect-all av --collect-all PIL --collect-all psutil --collect-all sounddevice --collect-all _sounddevice_data --collect-all cryptography --collect-all winrt.windows.devices.geolocation --add-data "direct-mirror.apk;." --name CAM_REC-Mirror windows-phone-mirror.py
+          python -m PyInstaller --noconfirm --onefile --windowed --icon packaging/cam-rec-mirror.ico --collect-all av --collect-all PIL --collect-all qrcode --collect-all psutil --collect-all sounddevice --collect-all _sounddevice_data --collect-all cryptography --collect-all winrt.windows.devices.geolocation --add-data "direct-mirror.apk;." --name CAM_REC-Mirror windows-phone-mirror.py
           python -m PyInstaller --noconfirm --onefile --windowed --icon packaging/cam-rec-mirror.ico --name CAM_REC-Phone-Controls rec-controls.py
       - name: Bundle Android platform tools and scrcpy
         shell: pwsh

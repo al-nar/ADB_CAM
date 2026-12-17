@@ -561,9 +561,14 @@ shortcuts for **AL-LINK Screen Recorder**, **AL-LINK Phone Mirror**, and
 Open a new PowerShell window and run `camrec mirror` to start the receiver, or
 `camrec controls` to open the ADB tools. The installer includes ADB and
 scrcpy; authorize the phone before using ADB-based actions. The **AL-LINK Phone
-Mirror** window displays all detected IPv4 addresses, the mirror port
-(`28743`), standby port (`28745`), pairing PIN, and secure PC-control
-connection details (port `28748`, remote PIN, and fingerprint code). On computers
+Mirror** window displays a setup QR code. In AL-LINK on Android, choose
+**Scan QR** to connect using the selected PC address and automatically save
+both phone-pairing and secure PC-remote details. Use the address selector in
+the receiver window if the phone is on a different network interface. The QR
+contains pairing credentials; keep it private. The window also displays all
+detected IPv4 addresses, the mirror port (`28743`), standby port (`28745`),
+pairing PIN, and secure PC-control connection details (port `28748`, remote
+PIN, and fingerprint code). On computers
 with multiple adapters, choose an APK download URL whose IP is reachable from
 the phone, and enter that same reachable address; for VirtualBox, do not use
 the NAT-only address.

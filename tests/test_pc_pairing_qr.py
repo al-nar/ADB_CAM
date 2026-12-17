@@ -2,7 +2,7 @@ import io
 import unittest
 from urllib.parse import parse_qs, urlsplit
 
-from pc_pairing_qr import pairing_uri, print_pairing_qr
+from pc_pairing_qr import pairing_qr_image, pairing_uri, print_pairing_qr
 
 
 class PcPairingQrTest(unittest.TestCase):
@@ -40,6 +40,16 @@ class PcPairingQrTest(unittest.TestCase):
         for values in invalid_values:
             with self.subTest(values=values), self.assertRaises(ValueError):
                 pairing_uri(*values)
+
+    def test_pairing_qr_image_is_rendered(self):
+        image = pairing_qr_image(
+            self.host, self.port, self.pairing_pin,
+            self.remote_pin, self.fingerprint,
+        )
+
+        self.assertGreater(image.width, 100)
+        self.assertEqual(image.width, image.height)
+        self.assertEqual(image.convert("L").getextrema(), (0, 255))
 
     def test_print_pairing_qr_renders_code_without_printing_secrets(self):
         output = io.StringIO()

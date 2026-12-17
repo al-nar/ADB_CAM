@@ -32,6 +32,21 @@ def pairing_uri(host, mirror_port, pairing_pin, remote_pin, fingerprint):
     return f"{PAIRING_SCHEME}://pair?{query}"
 
 
+def pairing_qr_image(host, mirror_port, pairing_pin, remote_pin, fingerprint):
+    import qrcode
+
+    qr = qrcode.QRCode(
+        error_correction=qrcode.constants.ERROR_CORRECT_M,
+        box_size=6,
+        border=4,
+    )
+    qr.add_data(pairing_uri(
+        host, mirror_port, pairing_pin, remote_pin, fingerprint
+    ))
+    qr.make(fit=True)
+    return qr.make_image(fill_color="black", back_color="white").get_image()
+
+
 def print_pairing_qr(
         host, mirror_port, pairing_pin, remote_pin, fingerprint,
         label=None, output=None):

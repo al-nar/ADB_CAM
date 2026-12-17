@@ -22,6 +22,7 @@ from tkinter import filedialog, messagebox, ttk
 import av
 import psutil
 from PIL import Image, ImageTk
+from pc_pairing_qr import pairing_qr_image
 from ui_branding import add_brand_watermark
 
 if os.name == "nt":
@@ -76,7 +77,7 @@ class PhoneMirror:
         self.root = tk.Tk()
         self.root.title(APP_NAME)
         self.root.geometry("900x760")
-        self.root.minsize(360, 480)
+        self.root.minsize(640, 480)
         self.root.configure(background="#0b1118")
         add_brand_watermark(self.root)
         self.root.protocol("WM_DELETE_WINDOW", self.close)
@@ -122,6 +123,8 @@ class PhoneMirror:
         self.pc_remote_server = None
         self.pc_remote_pin = None
         self.pc_remote_alias = None
+        self.setup_host = tk.StringVar(master=self.root)
+        self.setup_qr_photo = None
         if os.name == "nt":
             try:
                 self.pc_remote_pin = get_or_create_pin("pc-remote.pin")
@@ -210,10 +213,45 @@ class PhoneMirror:
             justify="left",
         )
         self.status_label.pack(fill="x", side="bottom")
-        self.canvas = tk.Canvas(
-            self.root, background="#070b0f", highlightthickness=0, takefocus=True
+        content = ttk.Frame(self.root)
+        content.pack(fill="both", expand=True)
+        self.setup_qr_panel = ttk.Frame(content, padding=10, width=240)
+        self.setup_qr_panel.pack_propagate(False)
+        ttk.Label(
+            self.setup_qr_panel,
+            text="Connect your phone",
+            font=("Segoe UI", 13, "bold"),
+            anchor="center",
+        ).pack(fill="x", pady=(8, 4))
+        ttk.Label(
+            self.setup_qr_panel,
+            text="Scan this code in AL-LINK using Scan QR. It sets up mirroring "
+                 "and PC remote controls together.",
+            wraplength=215,
+            justify="center",
+        ).pack(fill="x", pady=(0, 8))
+        self.setup_qr_image = ttk.Label(self.setup_qr_panel, anchor="center")
+        self.setup_qr_image.pack(fill="x", pady=4)
+        self.setup_address_picker = ttk.Combobox(
+            self.setup_qr_panel,
+            textvariable=self.setup_host,
+            state="readonly",
         )
-        self.canvas.pack(fill="both", expand=True)
+        self.setup_address_picker.pack(fill="x", pady=(8, 4))
+        self.setup_address_picker.bind(
+            "<<ComboboxSelected>>", self.on_setup_address_selected
+        )
+        self.setup_qr_hint = ttk.Label(
+            self.setup_qr_panel,
+            text="Keep this QR code private; it contains the PC pairing details.",
+            wraplength=215,
+            justify="center",
+        )
+        self.setup_qr_hint.pack(fill="x", pady=(4, 8))
+        self.canvas = tk.Canvas(
+            content, background="#070b0f", highlightthickness=0, takefocus=True
+        )
+        self.canvas.pack(side="left", fill="both", expand=True)
         self.canvas.bind("<Configure>", lambda _event: self.draw_frame())
         self.canvas.bind("<ButtonPress-1>", self.pointer_down)
         self.canvas.bind("<ButtonRelease-1>", self.pointer_up)
@@ -238,6 +276,7 @@ class PhoneMirror:
         addresses = local_ipv4_addresses()
         self.waiting_status = self.waiting_message(addresses)
         self.root.after(0, self.status.set, self.waiting_status)
+        self.root.after(0, self.update_setup_qr, addresses)
         self.start_apk_server(addresses)
         self.start_presence_listener()
         while not self.closed:
@@ -335,10 +374,59 @@ class PhoneMirror:
     def update_presence_status(self, online):
         if self.connection is not None:
             return
+        self.set_setup_qr_visible(not online)
         self.status.set(
             f"Phone connected in standby · {online[0]}"
             if online else self.waiting_status
         )
+
+    def update_setup_qr(self, addresses):
+        self.setup_address_picker.configure(values=addresses)
+        if not addresses or self.pc_remote_server is None or not self.pc_remote_pin:
+            self.setup_qr_image.configure(image="", text="Setup QR unavailable")
+            self.setup_qr_hint.configure(
+                text="Connect this PC to a network and start its remote receiver."
+            )
+            return
+        if self.setup_host.get() not in addresses:
+            self.setup_host.set(addresses[0])
+        self.render_setup_qr()
+        self.set_setup_qr_visible(True)
+
+    def on_setup_address_selected(self, _event=None):
+        self.render_setup_qr()
+
+    def render_setup_qr(self):
+        host = self.setup_host.get()
+        if not host or self.pc_remote_server is None or not self.pc_remote_pin:
+            return
+        try:
+            image = pairing_qr_image(
+                host,
+                self.port,
+                self.pin,
+                self.pc_remote_pin,
+                self.pc_remote_server.fingerprint,
+            )
+            image.thumbnail((220, 220), Image.Resampling.NEAREST)
+            self.setup_qr_photo = ImageTk.PhotoImage(image)
+            self.setup_qr_image.configure(image=self.setup_qr_photo, text="")
+            self.setup_qr_hint.configure(
+                text=f"PC address: {host}\nKeep this QR code private; it contains "
+                     "the pairing PIN and remote-control credentials."
+            )
+        except (ImportError, OSError, ValueError, RuntimeError) as error:
+            self.setup_qr_image.configure(image="", text="Could not create setup QR")
+            self.setup_qr_hint.configure(text=str(error))
+
+    def set_setup_qr_visible(self, visible):
+        if visible:
+            if not self.setup_qr_panel.winfo_manager():
+                self.setup_qr_panel.pack(
+                    side="right", fill="y", before=self.canvas
+                )
+        elif self.setup_qr_panel.winfo_manager():
+            self.setup_qr_panel.pack_forget()
 
     def waiting_message(self, addresses):
         ips = ", ".join(addresses) if addresses else "not detected"
@@ -422,6 +510,7 @@ class PhoneMirror:
             except OSError:
                 pass
         self.connection = connection
+        self.set_setup_qr_visible(False)
         self.status.set(f"Connected to phone · {address}")
         with self.pending_frame_lock:
             self.pending_frame = None
@@ -500,6 +589,7 @@ class PhoneMirror:
     def show_presence_or_message(self, message):
         with self.presence_lock:
             online = list(self.presence_devices.values())
+        self.set_setup_qr_visible(not online)
         self.status.set(
             f"Phone connected in standby · {online[0]}"
             if online else message
@@ -872,7 +962,7 @@ class PhoneMirror:
             self.cutout_mode = False
             self.root.attributes("-topmost", False)
             self.root.overrideredirect(False)
-            self.root.minsize(360, 480)
+            self.root.minsize(640, 480)
             self.toolbar.pack(fill="x", side="top", before=self.canvas)
             self.status_label.pack(fill="x", side="bottom")
             if self.normal_geometry:
