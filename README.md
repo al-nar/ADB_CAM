@@ -556,8 +556,8 @@ the companion app onto a connected phone.
 
 On Windows, run `AL-LINK-Windows-Setup-x64.exe` and use the Start menu
 shortcuts for **AL-LINK Screen Recorder**, **AL-LINK Phone Mirror**, and
-**AL-LINK Phone Controls**. Install FFmpeg separately with `gdigrab` and
-`libx264` support and add it to `PATH` for PC recording and phone MP4 recording.
+**AL-LINK Phone Controls**. The installer includes FFmpeg with `gdigrab` and
+`libx264` support for PC screen capture, camera capture, and MP4 recording.
 Open a new PowerShell window and run `camrec mirror` to start the receiver, or
 `camrec controls` to open the ADB tools. The installer includes ADB and
 scrcpy; authorize the phone before using ADB-based actions. The **AL-LINK Phone

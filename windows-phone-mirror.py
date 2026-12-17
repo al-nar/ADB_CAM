@@ -75,6 +75,11 @@ class PhoneMirror:
     def __init__(self, port=DEFAULT_PORT):
         self.port = port
         self.root = tk.Tk()
+        ffmpeg_directory = pathlib.Path(sys.executable).resolve().parent / "ffmpeg" / "bin"
+        if ffmpeg_directory.is_dir():
+            os.environ["PATH"] = (
+                str(ffmpeg_directory) + os.pathsep + os.environ.get("PATH", "")
+            )
         self.root.title(APP_NAME)
         self.root.geometry("900x760")
         self.root.minsize(640, 480)

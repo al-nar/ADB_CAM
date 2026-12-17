@@ -119,6 +119,84 @@ class WindowsPcRemoteFileTest(unittest.TestCase):
         self.assertEqual(result["mac"], "01:23:45:67:89:ab")
         self.assertEqual(result["broadcast"], "192.168.10.255")
 
+    def test_apps_endpoint_returns_flat_apps_array_for_android_client(self):
+        apps_response = {
+            "apps": [{"id": "uwp:Example.App!Main", "name": "Example"}],
+            "total": 1,
+            "truncated": False,
+        }
+        handler = SimpleNamespace(
+            path="/v1/apps?q=",
+            authorized=lambda: True,
+            list_apps=lambda _query: apps_response,
+            send_json=Mock(),
+        )
+
+        WindowsPcRemoteHandler.do_GET(handler)
+
+        handler.send_json.assert_called_once_with(200, apps_response)
+
+    def test_brightness_uses_ddc_when_windows_wmi_is_unavailable(self):
+        with (
+            patch("windows_pc_remote.run_powershell",
+                  side_effect=RuntimeError("No adjustable display found.")),
+            patch.object(WindowsPcRemoteHandler, "adjust_ddc_brightness",
+                         return_value=True) as adjust_ddc,
+        ):
+            status, message = WindowsPcRemoteHandler.perform_action(
+                {"action": "brightness_up"}
+            )
+
+        self.assertEqual(status, 200)
+        self.assertIn("brightness changed", message)
+        adjust_ddc.assert_called_once_with(10)
+
+    def test_brightness_reports_unsupported_displays(self):
+        with (
+            patch("windows_pc_remote.run_powershell",
+                  side_effect=RuntimeError("No adjustable display found.")),
+            patch.object(WindowsPcRemoteHandler, "adjust_ddc_brightness",
+                         return_value=False),
+            self.assertRaisesRegex(RuntimeError, "WMI or DDC/CI"),
+        ):
+            WindowsPcRemoteHandler.perform_action({"action": "brightness_up"})
+
+    def test_file_list_endpoint_returns_android_expected_shape(self):
+        response = {
+            "offset": 0,
+            "total": 1,
+            "has_more": False,
+            "entries": [{"name": "visible.txt", "directory": False,
+                         "size": 8, "location": "visible.txt"}],
+        }
+        handler = SimpleNamespace(
+            path="/v1/files?path=&offset=0",
+            authorized=lambda: True,
+            resolve_pc_file_path=lambda _path: self.home,
+            list_pc_files=lambda _directory, _offset: response,
+            send_json=Mock(),
+        )
+
+        WindowsPcRemoteHandler.do_GET(handler)
+
+        handler.send_json.assert_called_once_with(200, response)
+
+    def test_camera_device_parser_accepts_ffmpeg_directshow_log_prefix(self):
+        result = SimpleNamespace(
+            stderr=(
+                '[dshow @ 000001ab] "Integrated Camera" (video)\n'
+                '[dshow @ 000001ab] "Microphone Array" (audio)\n'
+            )
+        )
+        with (
+            patch.object(WindowsPcRemoteHandler, "ffmpeg_executable",
+                         return_value="ffmpeg"),
+            patch("windows_pc_remote.subprocess.run", return_value=result),
+        ):
+            device = WindowsPcRemoteHandler.get_camera_device()
+
+        self.assertEqual(device, "Integrated Camera")
+
     def test_msi_uninstall_uses_registered_product_code(self):
         app_id = "shortcut:C:\\Program Files\\Example\\Example.lnk"
         app = {"id": app_id, "name": "Example"}

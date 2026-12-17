@@ -20,6 +20,7 @@ import shutil
 import ssl
 import string
 import subprocess
+import sys
 import threading
 import time
 import urllib.parse
@@ -298,7 +299,9 @@ class WindowsPcRemoteHandler(http.server.BaseHTTPRequestHandler):
             try:
                 if parsed.path == "/v1/apps":
                     query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
-                    self.send_json(200, {"apps": self.list_apps(query.get("q", [""])[0])})
+                    self.send_json(
+                        200, self.list_apps(query.get("q", [""])[0])
+                    )
                 else:
                     self.send_json(200, {"windows": self.list_windows()})
             except (OSError, RuntimeError, ValueError) as error:
@@ -439,7 +442,21 @@ class WindowsPcRemoteHandler(http.server.BaseHTTPRequestHandler):
                 "$result=$m.WmiSetBrightness(1,$v); "
                 "if ($result.ReturnValue -ne 0) { throw 'Display rejected brightness change.' }"
             )
-            run_powershell(script, timeout=10)
+            try:
+                run_powershell(script, timeout=10)
+            except RuntimeError as wmi_error:
+                try:
+                    if not WindowsPcRemoteHandler.adjust_ddc_brightness(change):
+                        raise RuntimeError(
+                            "No display supports brightness control through Windows "
+                            "WMI or DDC/CI. For an external monitor, enable DDC/CI in "
+                            "its on-screen menu."
+                        ) from wmi_error
+                except OSError as ddc_error:
+                    raise RuntimeError(
+                        "Windows could not adjust brightness through WMI or DDC/CI. "
+                        "For an external monitor, enable DDC/CI in its on-screen menu."
+                    ) from ddc_error
             return 200, "Windows brightness changed."
         if action == "wake":
             keybd_event = ctypes.windll.user32.keybd_event
@@ -692,14 +709,14 @@ class WindowsPcRemoteHandler(http.server.BaseHTTPRequestHandler):
             if camera_stream:
                 camera_device = self.get_camera_device()
                 arguments = [
-                    "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
+                    self.ffmpeg_executable(), "-nostdin", "-hide_banner", "-loglevel", "error",
                     "-f", "dshow", "-i", f"video={camera_device}",
                     "-vf", "fps=5,scale=960:-2",
                     "-q:v", "7", "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1",
                 ]
             else:
                 arguments = [
-                    "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
+                    self.ffmpeg_executable(), "-nostdin", "-hide_banner", "-loglevel", "error",
                     "-f", "gdigrab", "-framerate", "8", "-i", "desktop",
                     "-vf", "scale=1280:-2",
                     "-q:v", "7", "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1",
@@ -725,7 +742,13 @@ class WindowsPcRemoteHandler(http.server.BaseHTTPRequestHandler):
             pass
         except (OSError, RuntimeError, subprocess.SubprocessError) as error:
             if not headers_sent:
-                self.send_json(503, {"error": str(error)})
+                message = str(error)
+                if isinstance(error, FileNotFoundError):
+                    message = (
+                        "FFmpeg is missing. Reinstall AL-LINK or put FFmpeg on the "
+                        "Windows PATH, then restart Phone Mirror."
+                    )
+                self.send_json(503, {"error": message})
         finally:
             if capture is not None and capture.poll() is None:
                 capture.terminate()
@@ -739,13 +762,108 @@ class WindowsPcRemoteHandler(http.server.BaseHTTPRequestHandler):
             stream_lock.release()
 
     @staticmethod
+    def ffmpeg_executable():
+        executable = (
+            pathlib.Path(sys.executable).resolve().parent
+            / "ffmpeg" / "bin" / "ffmpeg.exe"
+        )
+        if executable.is_file():
+            return str(executable)
+        return shutil.which("ffmpeg") or "ffmpeg"
+
+    @staticmethod
+    def adjust_ddc_brightness(change):
+        if not is_native_windows():
+            return False
+
+        class PhysicalMonitor(ctypes.Structure):
+            _fields_ = [
+                ("handle", ctypes.c_void_p),
+                ("description", ctypes.c_wchar * 128),
+            ]
+
+        dxva2 = ctypes.WinDLL("dxva2")
+        user32 = ctypes.windll.user32
+        dxva2.GetNumberOfPhysicalMonitorsFromHMONITOR.argtypes = [
+            ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint)
+        ]
+        dxva2.GetNumberOfPhysicalMonitorsFromHMONITOR.restype = ctypes.c_int
+        dxva2.GetPhysicalMonitorsFromHMONITOR.argtypes = [
+            ctypes.c_void_p, ctypes.c_uint, ctypes.POINTER(PhysicalMonitor)
+        ]
+        dxva2.GetPhysicalMonitorsFromHMONITOR.restype = ctypes.c_int
+        dxva2.GetVCPFeatureAndVCPFeatureReply.argtypes = [
+            ctypes.c_void_p, ctypes.c_ubyte, ctypes.POINTER(ctypes.c_int),
+            ctypes.POINTER(ctypes.c_uint), ctypes.POINTER(ctypes.c_uint),
+        ]
+        dxva2.GetVCPFeatureAndVCPFeatureReply.restype = ctypes.c_int
+        dxva2.SetVCPFeature.argtypes = [
+            ctypes.c_void_p, ctypes.c_ubyte, ctypes.c_uint
+        ]
+        dxva2.SetVCPFeature.restype = ctypes.c_int
+        dxva2.DestroyPhysicalMonitors.argtypes = [
+            ctypes.c_uint, ctypes.POINTER(PhysicalMonitor)
+        ]
+        dxva2.DestroyPhysicalMonitors.restype = ctypes.c_int
+        user32.EnumDisplayMonitors.argtypes = [
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t
+        ]
+        user32.EnumDisplayMonitors.restype = ctypes.c_int
+        monitors = []
+        callback_type = ctypes.WINFUNCTYPE(
+            ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+            ctypes.c_size_t,
+        )
+
+        def enumerate_monitor(handle, _dc, _rect, _data):
+            count = ctypes.c_uint()
+            if not dxva2.GetNumberOfPhysicalMonitorsFromHMONITOR(
+                    handle, ctypes.byref(count)) or not count.value:
+                return 1
+            physical = (PhysicalMonitor * count.value)()
+            if dxva2.GetPhysicalMonitorsFromHMONITOR(
+                    handle, count.value, physical):
+                monitors.append(physical)
+            return 1
+
+        callback = callback_type(enumerate_monitor)
+        if not user32.EnumDisplayMonitors(None, None, callback, 0):
+            raise OSError("Windows could not enumerate physical displays.")
+
+        changed = False
+        try:
+            for physical in monitors:
+                for monitor in physical:
+                    current = ctypes.c_uint()
+                    maximum = ctypes.c_uint()
+                    vcp_type = ctypes.c_int()
+                    supported = dxva2.GetVCPFeatureAndVCPFeatureReply(
+                        monitor.handle, 0x10, ctypes.byref(vcp_type),
+                        ctypes.byref(current), ctypes.byref(maximum),
+                    )
+                    if not supported or maximum.value <= 0:
+                        continue
+                    target = max(0, min(
+                        maximum.value,
+                        current.value + change * maximum.value // 100,
+                    ))
+                    changed = bool(dxva2.SetVCPFeature(
+                        monitor.handle, 0x10, target
+                    )) or changed
+        finally:
+            for physical in monitors:
+                dxva2.DestroyPhysicalMonitors(len(physical), physical)
+        return changed
+
+    @staticmethod
     def get_camera_device():
         configured = os.environ.get("CAMREC_PC_CAMERA_DEVICE", "").strip()
         if configured:
             return configured
         result = subprocess.run(
             [
-                "ffmpeg", "-nostdin", "-hide_banner", "-list_devices", "true",
+                WindowsPcRemoteHandler.ffmpeg_executable(),
+                "-nostdin", "-hide_banner", "-list_devices", "true",
                 "-f", "dshow", "-i", "dummy",
             ],
             check=False,
@@ -754,7 +872,7 @@ class WindowsPcRemoteHandler(http.server.BaseHTTPRequestHandler):
             timeout=10,
         )
         devices = re.findall(
-            r'^\s*"([^"]+)"\s+\(video\)\s*$',
+            r'^\s*(?:\[[^\]]+\]\s*)?"([^"]+)"\s+\(video\)\s*$',
             result.stderr,
             flags=re.MULTILINE,
         )

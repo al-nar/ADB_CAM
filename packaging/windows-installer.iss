@@ -26,6 +26,7 @@ Source: "..\dist\record-toggle.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\dist\camrec.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\dist\CAM_REC-Mirror.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\dist\CAM_REC-Phone-Controls.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\build\ffmpeg\*"; DestDir: "{app}\ffmpeg"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\build\platform-tools\*"; DestDir: "{app}\platform-tools"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\build\scrcpy\*"; DestDir: "{app}\scrcpy"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\build\AL-LINK-Windows-README.txt"; DestDir: "{app}"; Flags: ignoreversion
