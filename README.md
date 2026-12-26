@@ -573,6 +573,16 @@ with multiple adapters, choose an APK download URL whose IP is reachable from
 the phone, and enter that same reachable address; for VirtualBox, do not use
 the NAT-only address.
 
+For an offline connection with no router or internet, use the PC's Windows
+Mobile Hotspot. In the Phone Mirror window, choose **Open Mobile Hotspot
+settings** and turn on the hotspot; connect the phone to that Wi-Fi network in
+Android Settings. Internet sharing is not required. Return to Phone Mirror,
+choose **Refresh network addresses**, select the hotspot-side PC address, and
+scan the displayed AL-LINK QR once. The phone remembers the PC pairing; after
+the PC and phone are back on the hotspot, it reconnects without pairing again.
+Windows may require the hotspot to be enabled again after a reboot. If the
+address changes, refresh the receiver address and update the saved PC in AL-LINK.
+
 The installer offers to start **AL-LINK Phone Mirror** minimized whenever your
 Windows account signs in. It remains running while minimized, with its window
 available from the taskbar. This is a per-user startup option; Windows must

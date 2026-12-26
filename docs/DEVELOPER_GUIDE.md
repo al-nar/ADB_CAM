@@ -87,7 +87,7 @@ flowchart LR
 |---|---|---|
 | Android UI and tab construction | Builds the six-tab app, validates input, starts/stops services, renders connection and operation status | `MainActivity.java` |
 | Pairing persistence | Stores PC address/port and encrypted PINs; uses Android Keystore-backed encryption | `ConnectionStore.java` |
-| Standby presence | Keeps a paired phone discoverable while screen mirroring is off; handles heartbeat, camera requests, recorder commands, and phone-file requests | `PhonePresenceService.java` |
+| Standby presence | Keeps a paired phone discoverable while screen mirroring is off; handles heartbeat, reconnect, camera requests, recorder commands, and phone-file requests | `PhonePresenceService.java`, `ConnectionBootReceiver.java` |
 | Screen capture | Requests Android MediaProjection approval, encodes AVC, maintains the mirror socket, and reconnects after an established connection drops | `MirrorService.java` |
 | Mirror window | Displays the encoded phone stream in a movable/resizable desktop GTK window and routes supported input/navigation | `mirror_viewer.py` |
 | PC remote API | Provides authenticated, TLS-protected PC operations and streams screen/camera frames | `pc_remote.py` |
@@ -250,23 +250,68 @@ persistent foreground notification are required.
 
 ### 4.1 Pair and keep the phone in standby
 
-1. Launch the Linux receiver with `adb-cam mirror` (or its installed shortcut).
-2. `phone-mirror.py` loads or creates a six-digit pairing PIN and starts its
-   mirror listener, standby listener, file transfer server, PC remote server,
-   optional APK server, and local camera-control socket.
-3. The receiver prints setup QR codes for available same-network and Tailscale
-   addresses. Scanning one with the in-app scanner or the phone camera opens
-   AL-LINK, fills in the address, mirror port, pairing PIN, remote PIN, and full
-   TLS fingerprint, then starts the standby connection. In-app scanning uses Google
-   Play services; manual entry remains supported on devices without it,
-   including the five-letter fingerprint code.
-4. The user can also run `cam credentials` to print recovery details and
-   same-network/Tailscale QR codes. QR contents include both PINs and are
-   sensitive; scan only a code shown by a trusted PC and keep it private.
-5. `PhonePresenceService` connects to port `28745` with a separate
+1. Launch the receiver: `adb-cam mirror` on Linux, or `CAM_REC-Mirror.exe` on
+   Windows (the installer can add a sign-in startup shortcut).
+2. The receiver loads or creates a six-digit pairing PIN and starts its mirror
+   listener, standby listener, file transfer server, PC remote server, optional
+   APK server, and local camera-control socket.
+3. The receiver shows setup QR codes for available same-network and Tailscale
+   addresses. Scanning one with AL-LINK fills in the receiver address, mirror
+   port, pairing PIN, remote PIN, and TLS fingerprint, then starts the standby
+   connection. Manual entry remains supported, including the five-letter
+   fingerprint code.
+4. The QR contains credentials, so scan only a code shown by a trusted PC and
+   keep it private. On Linux, `cam credentials` prints recovery details and
+   new setup QR codes.
+5. `ConnectionStore.save()` persists the selected computer profile. The mirror
+   address, port, and pairing PIN are saved for standby/mirror authentication;
+   the remote PIN and certificate fingerprint are stored for the HTTPS PC
+   API. PIN values are encrypted with an Android Keystore key before they are
+   written to app preferences.
+6. `PhonePresenceService` connects to port `28745` using the
    `CAMREC-PRESENCE/1` handshake, then exchanges `PING`/`PONG` heartbeats.
-6. On reconnection, the service uses bounded retry delays. It does not begin
-   screen sharing just because standby is connected.
+   A successful standby connection does not start screen sharing.
+7. If the socket drops or the receiver is temporarily unreachable, the service
+   retries with bounded exponential delay. It reuses the saved profile; it
+   does not need to pair again for an ordinary network interruption or restart.
+
+#### Restore a saved connection after reboot
+
+- On the phone, `ConnectionBootReceiver` handles `BOOT_COMPLETED`, loads the
+  saved profile through `ConnectionStore`, and starts `PhonePresenceService`.
+  The foreground service reconnects using the same address and pairing PIN.
+  Android may defer background startup or restrict it under battery-saving
+  policies; test on the target device and document any vendor-specific
+  background-start or battery-optimization setting.
+- On Windows, the Inno Setup `startatlogin` task creates a per-user Startup
+  shortcut that launches `CAM_REC-Mirror.exe --start-minimized`. This is at
+  user sign-in, not before sign-in. Linux startup is controlled by its own
+  user/session setup and is not changed by the Windows installer.
+- For a restart test, pair once, enable receiver startup, restart the PC and
+  phone, wait for both to join the network, and verify standby becomes
+  connected without scanning the QR again. Then separately test an explicit
+  disconnect, **Forget PC**, app-data clear/reinstall, changed receiver PIN,
+  and changed IP; these are not ordinary reconnects and can require setup
+  again.
+- DHCP address changes are a common cause of failed reconnects. For a stable
+  LAN setup, reserve the PC's address in the router or use a stable Tailscale
+  address. Keep the receiver's pairing PIN and remote TLS identity persistent
+  on the PC; regenerating those credentials invalidates the corresponding
+  saved phone profile.
+- For no-router, no-internet operation, use Windows Mobile Hotspot rather than
+  relying on Wi-Fi Direct interoperability. The Windows mirror UI opens the
+  built-in hotspot settings and refreshes the active IPv4 address list after
+  the user enables the hotspot. The phone joins that Wi-Fi network in Android
+  Settings; then choose the hotspot adapter's reachable PC address and scan
+  the normal `allink://pair` QR. This reuses the existing TCP listeners,
+  pairing, TLS pinning, and reconnect loop; no second protocol or pairing
+  secret is introduced. Internet sharing is optional and should be off for a
+  strictly offline setup.
+- Mobile Hotspot activation is user-controlled in Windows and can be
+  disabled by the OS after reboot or adapter/power changes. Do not promise
+  unattended hotspot startup. The receiver's existing sign-in startup task
+  starts the listeners, but the hotspot must be on and the phone on that
+  network for reconnect to succeed.
 
 ### 4.2 Start direct phone screen mirroring
 
@@ -419,6 +464,38 @@ installed:
 ./android/build-apk.sh
 ```
 
+For a separate test install with its own Android application ID:
+
+```bash
+bash android/build-test-apk.sh
+```
+
+#### Develop or debug saved pairing and reconnect
+
+1. Start with `ConnectionStore.java`: keep the saved computer profile as the
+   source of truth for the host, mirror port, pairing PIN, remote PIN, and
+   trusted certificate fingerprint. Never store PINs as plaintext preferences
+   or log/print them outside the explicit trusted-PC setup flow.
+2. Keep connection lifecycle in `PhonePresenceService.java`. It owns the
+   foreground notification, standby handshake, heartbeat, bounded reconnect
+   loop, and explicit disconnect/forget actions. UI code should request a
+   service operation rather than create a parallel socket or retry loop.
+3. Keep reboot restoration in `ConnectionBootReceiver.java` and its manifest
+   registration. Boot restoration must use the saved profile and start the
+   same service path as an in-app connect; it must not silently start screen
+   capture, camera, microphone, or other permission-sensitive sharing.
+4. Keep receiver identity stable on the PC. The Windows receiver stores its
+   PINs, TLS key/certificate, and fingerprint alias below
+   `%LOCALAPPDATA%\CAM_REC\remote`; the Linux receiver uses its existing
+   per-user configuration directory. Avoid generating fresh credentials each
+   time the receiver process starts.
+5. When changing the connect flow, cover first pairing, encrypted persistence,
+   app/service recreation, unreachable receiver then recovery, phone boot,
+   explicit disconnect, forget/removal, and invalid or changed credentials.
+   Check Android logs for service/boot errors without logging secrets; verify
+   the foreground notification and connection status as well as socket
+   behavior.
+
 ### Linux source install and receiver
 
 ```bash
@@ -437,6 +514,7 @@ python3 tests/test_phone_audio_stream.py
 python3 -m unittest discover -s tests -p 'test_pc_remote_apps.py'
 python3 -m unittest discover -s tests -p 'test_pc_remote_files.py'
 python3 -m unittest discover -s tests -p 'test_pc_login_service.py'
+python3 -m unittest discover -s tests -p 'test_windows_pc_remote.py'
 ```
 
 The tests cover phone-audio authentication/stream handling, PC file path and

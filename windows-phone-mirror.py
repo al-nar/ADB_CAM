@@ -71,6 +71,12 @@ def local_ipv4_addresses():
     return sorted(addresses)
 
 
+def open_mobile_hotspot_settings():
+    if os.name != "nt":
+        raise OSError("Windows Mobile Hotspot settings are only available on Windows.")
+    os.startfile("ms-settings:network-mobilehotspot")
+
+
 class PhoneMirror:
     def __init__(self, port=DEFAULT_PORT):
         self.port = port
@@ -220,7 +226,7 @@ class PhoneMirror:
         self.status_label.pack(fill="x", side="bottom")
         content = ttk.Frame(self.root)
         content.pack(fill="both", expand=True)
-        self.setup_qr_panel = ttk.Frame(content, padding=10, width=240)
+        self.setup_qr_panel = ttk.Frame(content, padding=10, width=260)
         self.setup_qr_panel.pack_propagate(False)
         ttk.Label(
             self.setup_qr_panel,
@@ -253,6 +259,23 @@ class PhoneMirror:
             justify="center",
         )
         self.setup_qr_hint.pack(fill="x", pady=(4, 8))
+        ttk.Label(
+            self.setup_qr_panel,
+            text="Offline Wi-Fi: turn on Mobile Hotspot, join it from the phone, "
+                 "then refresh and select the hotspot address.",
+            wraplength=235,
+            justify="center",
+        ).pack(fill="x", pady=(2, 6))
+        ttk.Button(
+            self.setup_qr_panel,
+            text="Open Mobile Hotspot settings",
+            command=self.open_mobile_hotspot_settings,
+        ).pack(fill="x", pady=2)
+        ttk.Button(
+            self.setup_qr_panel,
+            text="Refresh network addresses",
+            command=self.refresh_setup_addresses,
+        ).pack(fill="x", pady=2)
         self.canvas = tk.Canvas(
             content, background="#070b0f", highlightthickness=0, takefocus=True
         )
@@ -400,6 +423,25 @@ class PhoneMirror:
 
     def on_setup_address_selected(self, _event=None):
         self.render_setup_qr()
+
+    def open_mobile_hotspot_settings(self):
+        try:
+            open_mobile_hotspot_settings()
+        except OSError as error:
+            messagebox.showerror(
+                "AL-LINK Mobile Hotspot",
+                f"Could not open Windows Mobile Hotspot settings: {error}",
+                parent=self.root,
+            )
+
+    def refresh_setup_addresses(self):
+        addresses = local_ipv4_addresses()
+        self.waiting_status = self.waiting_message(addresses)
+        self.update_setup_qr(addresses)
+        with self.presence_lock:
+            online = list(self.presence_devices.values())
+        if self.connection is None and not online:
+            self.status.set(self.waiting_status)
 
     def render_setup_qr(self):
         host = self.setup_host.get()
