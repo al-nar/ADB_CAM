@@ -251,7 +251,7 @@ persistent foreground notification are required.
 
 ### 4.1 Pair and keep the phone in standby
 
-1. Launch the receiver: `adb-cam mirror` on Linux, or `CAM_REC-Mirror.exe` on
+1. Launch the receiver: `alink mirror` on Linux, or `CAM_REC-Mirror.exe` on
    Windows (the installer can add a sign-in startup shortcut).
 2. The receiver loads or creates a six-digit pairing PIN and starts its mirror
    listener, standby listener, file transfer server, PC remote server, optional
@@ -502,7 +502,7 @@ bash android/build-test-apk.sh
 
 ```bash
 bash install.sh
-adb-cam mirror
+alink mirror
 ```
 
 The source installer places commands under `~/.local/bin` and receiver files

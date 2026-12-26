@@ -895,7 +895,7 @@ class ControlPanel:
         if terminal is None:
             messagebox.showerror(
                 "AL-LINK",
-                "No terminal emulator was found. Run `adb-cam mirror` from a terminal.",
+                "No terminal emulator was found. Run `alink mirror` from a terminal.",
                 parent=self.root,
             )
             return

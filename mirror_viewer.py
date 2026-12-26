@@ -507,7 +507,7 @@ class MirrorViewer(Gtk.Window):
             "To type normally, click a phone text field, then type directly while the mirror window is focused. "
             "Use the normal keyboard, including Shift and input-method composition. "
             "If navigation does not work, enable AL-LINK Phone controls in Android Accessibility settings. "
-            "If disconnected, check that adb-cam mirror is still running and start sharing again in the phone app. "
+            "If disconnected, check that `alink mirror` is still running and start sharing again in the phone app. "
             "The pairing PIN is temporary and is not saved."
         )
         dialog.run()

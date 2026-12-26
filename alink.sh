@@ -57,7 +57,7 @@ EOF
 Type=Application
 Name=AL-LINK Phone Receiver
 Comment=Start the saved AL-LINK phone connection at desktop login
-Exec="$SCRIPT_DIR/adb-cam.sh" service start
+Exec="$SCRIPT_DIR/alink.sh" service start
 Terminal=false
 X-GNOME-Autostart-enabled=true
 EOF
@@ -69,7 +69,7 @@ EOF
             systemctl --user restart cam-rec-mirror.service
             printf 'Receiver service installed and started.\n'
             printf 'It will start again at desktop login after reboot; closing this terminal is safe.\n'
-            printf 'Status: adb-cam service status\nLogs:   adb-cam service logs\n'
+            printf 'Status: alink service status\nLogs:   alink service logs\n'
             ;;
         start)
             systemctl --user import-environment \
@@ -100,7 +100,7 @@ EOF
             printf 'Receiver service removed. The saved pairing PIN was kept.\n'
             ;;
         *)
-            echo "Usage: adb-cam service {install|start|stop|restart|status|logs|uninstall}" >&2
+            echo "Usage: alink service {install|start|stop|restart|status|logs|uninstall}" >&2
             return 2
             ;;
     esac
@@ -117,7 +117,7 @@ manage_login_service() {
         return 1
     fi
     if [[ "$EUID" -ne 0 ]]; then
-        echo "Run 'sudo adb-cam login-service $operation' to manage the startup-login service." >&2
+        echo "Run 'sudo alink login-service $operation' to manage the startup-login service." >&2
         return 1
     fi
 
@@ -200,7 +200,7 @@ EOF
             printf 'AL-LINK startup login installed and started.\n'
             printf 'It accepts login requests only at the LightDM greeter, over pinned TLS.\n'
             printf 'Allow TCP port 28749 from the phone network in the PC firewall.\n'
-            printf 'Status: sudo adb-cam login-service status\n'
+            printf 'Status: sudo alink login-service status\n'
             ;;
         start)
             systemctl start al-link-login.service
@@ -231,7 +231,7 @@ EOF
             printf 'AL-LINK startup-login service removed.\n'
             ;;
         *)
-            echo "Usage: sudo adb-cam login-service {install|start|stop|restart|status|logs|uninstall}" >&2
+            echo "Usage: sudo alink login-service {install|start|stop|restart|status|logs|uninstall}" >&2
             return 2
             ;;
     esac
@@ -244,7 +244,7 @@ case "$ACTION" in
         status=$?
         set -e
         if [[ "$status" -ne 0 ]]; then
-            notify_update "ADB CAM update" "The update is unavailable or failed. Reinstall the old folder with bash install.sh, then run adb-cam update."
+            notify_update "AL-LINK update" "The update is unavailable or failed. Reinstall the old folder with bash install.sh, then run alink update."
         fi
         exit "$status"
         ;;
@@ -287,7 +287,7 @@ case "$ACTION" in
         ;;
     connect)
         if [[ -z "${2:-}" || "$2" != *:* ]]; then
-            echo "Usage: adb-cam connect IP:PORT" >&2
+            echo "Usage: alink connect IP:PORT" >&2
             exit 2
         fi
         if ! command -v adb >/dev/null 2>&1; then
@@ -300,7 +300,7 @@ case "$ACTION" in
         adb devices -l
         ;;
     *)
-        echo "Usage: cam install APK | cam credentials | adb-cam {update|mirror [--port PORT]|service ACTION|login-service ACTION|files|devices|connect IP:PORT}" >&2
+        echo "Usage: alink {update|mirror [--port PORT]|service ACTION|login-service ACTION|files|install APK|credentials|devices|connect IP:PORT}" >&2
         exit 2
         ;;
 esac

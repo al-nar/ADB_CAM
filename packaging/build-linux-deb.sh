@@ -25,7 +25,7 @@ install -m 644 "$ROOT_DIR/cam-rec-mirror.svg" \
     "$PACKAGE_ROOT/opt/cam-rec-mirror/cam-rec-mirror.svg"
 
 recorder_files=(
-    adb-cam.sh
+    alink.sh
     circle-cam.py
     phone-camera-bridge.py
     phone-audio.py
@@ -59,7 +59,9 @@ install -m 755 "$ROOT_DIR/packaging/cam-rec-setup-shortcut.sh" \
 ln -s ../lib/cam-rec/record-toggle.sh "$PACKAGE_ROOT/usr/bin/record-toggle"
 ln -s ../lib/cam-rec/record-toggleclear.sh \
     "$PACKAGE_ROOT/usr/bin/record-toggleclear"
-ln -s ../lib/cam-rec/adb-cam.sh "$PACKAGE_ROOT/usr/bin/adb-cam"
+ln -s ../lib/cam-rec/alink.sh "$PACKAGE_ROOT/usr/bin/alink"
+ln -s ../lib/cam-rec/alink.sh "$PACKAGE_ROOT/usr/bin/adb-cam"
+ln -s alink.sh "$PACKAGE_ROOT/usr/lib/cam-rec/adb-cam.sh"
 ln -s ../lib/cam-rec/setup-xfce-shortcut \
     "$PACKAGE_ROOT/usr/bin/cam-rec-setup-shortcut"
 
@@ -115,7 +117,7 @@ persistent stop notification while the camera is streaming.
 
 For phone file browsing and transfers, first choose a shared-storage folder in
 the Android AL-LINK app, then connect the phone in standby. Launch
-the **Files & capture** tab in AL-LINK or run `adb-cam files`. Allow inbound
+the **Files & capture** tab in AL-LINK or run `alink files`. Allow inbound
 TCP ports 28745
 and 28747 through the computer firewall. Android's folder picker grants access
 only to the selected shared folder; private app data and protected system files
@@ -126,12 +128,12 @@ TLS on TCP port 28748. Verify the SHA-256 certificate fingerprint printed by
 the receiver on the phone before starting the live view.
 
 For phone sign-in at startup, first run the desktop receiver once, then install
-the restricted LightDM helper with `sudo adb-cam login-service install`.
+the restricted LightDM helper with `sudo alink login-service install`.
 The helper uses TCP port 28749 and the existing pinned TLS identity. It only
 accepts requests at the LightDM greeter, limits attempts, and does not save or
 log entered credentials. Allow port 28749 from the phone's network in the
 firewall. Rerun the install command after updating AL-LINK. Remove it with
-`sudo adb-cam login-service uninstall`.
+`sudo alink login-service uninstall`.
 
 The recorder writes videos under ~/Videos by default.
 EOF

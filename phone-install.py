@@ -69,7 +69,7 @@ def choose_device(devices):
 
 def main(argv):
     if len(argv) != 2:
-        print("Usage: cam install app.apk", file=sys.stderr)
+        print("Usage: alink install app.apk", file=sys.stderr)
         return 2
     apk_path = pathlib.Path(argv[1]).expanduser()
     if apk_path.suffix.lower() != ".apk":

@@ -41,7 +41,7 @@ For optional Android phone-camera streaming, install `adb` and `scrcpy` too
 This optional path does not use ADB. The Android companion APK is included in
 the checkout; run `bash install.sh` to install the receiver and APK. Rebuild
 the APK with `android/build-apk.sh` only when changing Android app source. Run
-`adb-cam mirror`; it prints setup QR codes for same-network and Tailscale
+`alink mirror`; it prints setup QR codes for same-network and Tailscale
 addresses, plus manual connection details and an APK download URL. Install
 **AL-LINK**, scan a QR from Home and confirm, or enter the printed IP, port, and
 PIN manually, then tap **Connect in standby**.
@@ -60,20 +60,23 @@ same Wi-Fi, use the local IP. For different networks,
 install Tailscale on both devices and sign into the same private tailnet; use
 the computer's printed `100.x` Tailscale IP. Traffic is encrypted by Tailscale,
 which can relay through its DERP network if a direct path is unavailable. The
-computer stays online; no phone hotspot is required. Keep `adb-cam mirror`
+computer stays online; no phone hotspot is required. Keep `alink mirror`
 running during the session.
 
 On Linux, to browse and transfer shared phone files without ADB, tap **Choose
 shared files folder** in the Android app and select a folder, then connect in
 standby. Open **AL-LINK** and use its **Files & capture** tab, or run
-`adb-cam files`. The file browser
+`alink files`. The file browser
 supports listing, download/upload, rename, delete, new folders, copy, and move.
+The Linux command-line entry point is `alink`; existing `adb-cam` remains
+available as a compatibility alias. Source installs also retain the old `cam`
+alias.
 Allow inbound TCP ports `28745` and `28747` from the phone; port `28747` is used
 for file data. Android grants access only to the selected folder and its
 contents. Android private app data and protected system files are not
 accessible.
-To send an APK from the computer without ADB, run `cam install /path/to/app.apk`
-(or `adb-cam install /path/to/app.apk`) while the receiver is running and the
+To send an APK from the computer without ADB, run `alink install /path/to/app.apk`
+while the receiver is running and the
 phone is connected in standby. Tap the install notification on the phone, or
 open **Android Device Tools** and choose **Review APK sent from computer**.
 Android still requires its per-app unknown-source permission and explicit
@@ -125,7 +128,7 @@ rate-limited. Screen unlock requires the normal Linux authentication prompt.
 For signing in after startup, AL-LINK can submit a username and password to
 the normal LightDM X11 login screen from the phone. This requires an administrator
 to install the separate, restricted boot service with
-`sudo adb-cam login-service install` after starting the desktop receiver once.
+`sudo alink login-service install` after starting the desktop receiver once.
 The phone must use the existing PC fingerprint and remote PIN, and the PC
 firewall must allow inbound TCP port `28749` from the phone's network. The
 service works only at the LightDM greeter, checks credentials through the normal
@@ -133,8 +136,8 @@ login screen, limits attempts, and does not store or log the entered credentials
 It does not show the greeter on the phone or support Wayland greeters or other
 display managers.
 Rerun the install command after updating AL-LINK. Check it with
-`sudo adb-cam login-service status`; remove it with
-`sudo adb-cam login-service uninstall`.
+`sudo alink login-service status`; remove it with
+`sudo alink login-service uninstall`.
 Power can also suspend, reboot, power off, and open a PC terminal running `passwd`; enter
 the current and new password in that terminal if using an older phone app. The
 phone's **Change password** flow asks for the current password, new password,
@@ -346,30 +349,30 @@ sudo tailscale up
 Install the Tailscale app on Android and sign into that same tailnet. The
 receiver prints the Tailscale IP once the daemon is active.
 
-For IDE/device discovery, check `adb-cam devices`. Android Studio uses the
+For IDE/device discovery, check `alink devices`. Android Studio uses the
 machine's ADB server, so an authorized device listed there is available to it.
 For a remote device, enable Android Wireless debugging, pair it while reachable
-on the tailnet, then use `adb-cam connect PHONE_TAILNET_IP:PORT`. The device may
+on the tailnet, then use `alink connect PHONE_TAILNET_IP:PORT`. The device may
 need re-pairing when Android changes its debug port. PyCharm can run ADB
 commands in its terminal, but does not provide Android Studio's device manager.
 
-The mirror itself does not use ADB. Keep `adb-cam mirror` running during the
+The mirror itself does not use ADB. Keep `alink mirror` running during the
 session; press Ctrl+C to stop the receiver.
 
 ### Starting and stopping AL-LINK services
 
 The mirror receiver can run as a desktop user service instead of staying tied
-to a terminal. On Linux, run `adb-cam service install` once from a desktop
+to a terminal. On Linux, run `alink service install` once from a desktop
 terminal. It starts the receiver now and again at desktop login after reboot;
 you can close the terminal. The phone's saved pairing reconnects automatically
 using the persistent PIN. The PC must be logged into its desktop session for
-the screen and mirror receiver to start. Use `adb-cam service status` or
-`adb-cam service logs` to check it, `adb-cam service stop` to stop it for this
-session, and `adb-cam service uninstall` to remove autostart. The saved PIN is
-kept if the service is uninstalled. For temporary use, `adb-cam mirror` still
+the screen and mirror receiver to start. Use `alink service status` or
+`alink service logs` to check it, `alink service stop` to stop it for this
+session, and `alink service uninstall` to remove autostart. The saved PIN is
+kept if the service is uninstalled. For temporary use, `alink mirror` still
 runs in the terminal until Ctrl+C.
 
-After updating the PC package, run `adb-cam service restart`. The receiver
+After updating the PC package, run `alink service restart`. The receiver
 restarts without changing either saved PIN; the Android connection and live
 PC screen retry automatically. No re-pairing is needed.
 
@@ -498,8 +501,8 @@ call audio. Audio is played through the computer's selected output device,
 including a connected Bluetooth headset.
 
 For ADB-based camera selection and file transfer over the tailnet, pair Android
-Wireless debugging first, then run `adb-cam connect PHONE_TAILNET_IP:PORT`.
-`adb-cam devices` lists authorized devices; Android Studio uses the same ADB
+Wireless debugging first, then run `alink connect PHONE_TAILNET_IP:PORT`.
+`alink devices` lists authorized devices; Android Studio uses the same ADB
 server. If remote ADB cannot reach the phone, mirroring still works through
 Tailscale, but the ADB-dependent camera and file tools will not.
 
@@ -629,8 +632,8 @@ WSL mode captures the Linux/X11 desktop surface, not the Windows desktop. Use
 the native Windows install above to capture Windows screens.
 
 Start a recording with `record-toggle start`. Use `record-toggle pause` to
-pause or resume, and `record-toggle stop` to finish. Run `adb-cam update` to
-fetch the latest GitHub release; it prints `adb cam is up to date` when no
+pause or resume, and `record-toggle stop` to finish. Run `alink update` to
+fetch the latest GitHub release; it prints `AL-LINK is up to date` when no
 changes are available. Recordings default to
 `~/Videos`; set `REC_OUT_DIR` to choose another output directory.
 

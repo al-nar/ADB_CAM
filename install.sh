@@ -55,8 +55,9 @@ fi
 commands=(
     "record-toggle:record-toggle.sh"
     "record-toggleclear:record-toggleclear.sh"
-    "adb-cam:adb-cam.sh"
-    "cam:adb-cam.sh"
+    "alink:alink.sh"
+    "adb-cam:alink.sh"
+    "cam:alink.sh"
 )
 files=(
     record-toggle.sh
@@ -81,7 +82,7 @@ files=(
     mirror-viewer.py
     mirror_viewer.py
     cam-rec-mirror.svg
-    adb-cam.sh
+    alink.sh
     uninstall.sh
 )
 
@@ -90,7 +91,10 @@ for entry in "${commands[@]}"; do
     source=${entry#*:}
     link="$BIN_DIR/$name"
     if [[ -e "$link" || -L "$link" ]]; then
-        if [[ ! -L "$link" ]] || [[ "$(readlink -f -- "$link" 2>/dev/null || true)" != "$DATA_DIR/$source" ]]; then
+        existing_target=$(readlink -f -- "$link" 2>/dev/null || true)
+        if [[ ! -L "$link" ]] \
+                || { [[ "$existing_target" != "$DATA_DIR/$source" ]] \
+                    && [[ "$existing_target" != "$DATA_DIR/adb-cam.sh" ]]; }; then
             printf 'Refusing to replace existing command: %s\n' "$link" >&2
             exit 1
         fi
@@ -101,6 +105,7 @@ install -d -m 755 "$BIN_DIR" "$DATA_DIR"
 for file in "${files[@]}"; do
     install -m 755 "$SOURCE_DIR/$file" "$DATA_DIR/$file"
 done
+ln -sfn "$DATA_DIR/alink.sh" "$DATA_DIR/adb-cam.sh"
 if [[ -f "$SOURCE_DIR/direct-mirror.apk" ]]; then
     install -m 644 "$SOURCE_DIR/direct-mirror.apk" "$DATA_DIR/direct-mirror.apk"
 fi

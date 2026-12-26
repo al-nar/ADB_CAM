@@ -1626,17 +1626,17 @@ update)
 
     if ! command -v git >/dev/null 2>&1; then
         echo "Cannot update: git is not installed." >&2
-        notify_update_result "ADB CAM update" "Update unavailable: git is not installed."
+        notify_update_result "AL-LINK update" "Update unavailable: git is not installed."
         exit 1
     fi
 
     remote_url="https://github.com/al-nar/ADB_CAM.git"
-    temp_dir=$(mktemp -d "${TMPDIR:-/tmp}/adb-cam-update.XXXXXX") || exit 1
+    temp_dir=$(mktemp -d "${TMPDIR:-/tmp}/alink-update.XXXXXX") || exit 1
     trap 'rm -rf "$temp_dir"' EXIT
 
     if ! git clone --quiet --depth 1 --branch main "$remote_url" "$temp_dir/repo"; then
         echo "Could not fetch updates from GitHub." >&2
-        notify_update_result "ADB CAM update" "Could not fetch updates from GitHub."
+        notify_update_result "AL-LINK update" "Could not fetch updates from GitHub."
         exit 1
     fi
 
@@ -1644,7 +1644,7 @@ update)
     managed_files=(
         record-toggle.sh record-toggleclear.sh
         rec-bar.py rec-controls.py rec-panel.py rec-ui.py rec-dialog.py
-        circle-cam.py phone-camera-bridge.py phone-audio.py phone-mirror.py mirror-viewer.py direct-mirror.apk adb-cam.sh uninstall.sh
+        circle-cam.py phone-camera-bridge.py phone-audio.py phone-mirror.py mirror-viewer.py direct-mirror.apk alink.sh uninstall.sh
     )
     for relative in "${managed_files[@]}"; do
         if [ ! -f "$SCRIPT_DIR/$relative" ] || ! cmp -s "$temp_dir/repo/$relative" "$SCRIPT_DIR/$relative"; then
@@ -1654,17 +1654,17 @@ update)
     done
 
     if [ "$changed" -eq 0 ]; then
-        echo "adb cam is up to date"
-        notify_update_result "ADB CAM update" "adb cam is up to date"
+        echo "AL-LINK is up to date"
+        notify_update_result "AL-LINK update" "AL-LINK is up to date"
         exit 0
     fi
 
     if bash "$temp_dir/repo/install.sh"; then
-        echo "adb cam updated successfully"
-        notify_update_result "ADB CAM update" "adb cam updated successfully"
+        echo "AL-LINK updated successfully"
+        notify_update_result "AL-LINK update" "AL-LINK updated successfully"
     else
-        echo "adb cam update failed" >&2
-        notify_update_result "ADB CAM update" "adb cam update failed"
+        echo "AL-LINK update failed" >&2
+        notify_update_result "AL-LINK update" "AL-LINK update failed"
         exit 1
     fi
     ;;
