@@ -1,4 +1,4 @@
-#define AppName "AL-LINK Desktop Suite"
+#define AppName "AL-LINK"
 #define AppVersion "1.2.9"
 #define AppPublisher "AL-LINK"
 
@@ -32,12 +32,16 @@ Source: "..\build\scrcpy\*"; DestDir: "{app}\scrcpy"; Flags: ignoreversion recur
 Source: "..\build\AL-LINK-Windows-README.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\AL-LINK Screen Recorder"; Filename: "{app}\CAM_REC.exe"
-Name: "{group}\AL-LINK Phone Mirror"; Filename: "{app}\CAM_REC-Mirror.exe"
-Name: "{group}\AL-LINK Phone Controls"; Filename: "{app}\CAM_REC-Phone-Controls.exe"
-Name: "{autodesktop}\AL-LINK Screen Recorder"; Filename: "{app}\CAM_REC.exe"; Tasks: desktopicon
-Name: "{autodesktop}\AL-LINK Phone Mirror"; Filename: "{app}\CAM_REC-Mirror.exe"; Tasks: desktopicon
+Name: "{group}\AL-LINK"; Filename: "{app}\CAM_REC.exe"
+Name: "{autodesktop}\AL-LINK"; Filename: "{app}\CAM_REC.exe"; Tasks: desktopicon
 Name: "{userstartup}\AL-LINK Phone Mirror"; Filename: "{app}\CAM_REC-Mirror.exe"; Parameters: "--start-minimized"; Tasks: startatlogin
+
+[InstallDelete]
+Type: files; Name: "{autodesktop}\AL-LINK Screen Recorder.lnk"
+Type: files; Name: "{autodesktop}\AL-LINK Phone Mirror.lnk"
+Type: files; Name: "{group}\AL-LINK Screen Recorder.lnk"
+Type: files; Name: "{group}\AL-LINK Phone Mirror.lnk"
+Type: files; Name: "{group}\AL-LINK Phone Controls.lnk"
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Shortcuts:"

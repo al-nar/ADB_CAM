@@ -73,42 +73,20 @@ Depends: ffmpeg, xdotool, openssl, python3, python3-tk, python3-qrcode, python3-
 Recommends: adb, scrcpy
 Maintainer: AL-LINK
 Description: AL-LINK Linux desktop recording and Android phone mirroring
- Screen-recording tools with XFCE shortcuts and a standalone Android phone
- mirror and control application.
-EOF
-
-cat > "$PACKAGE_ROOT/usr/share/applications/cam-rec-mirror.desktop" <<'EOF'
-[Desktop Entry]
-Name=AL-LINK Phone Mirror
-Comment=Mirror and control your Android phone
-Exec=/opt/cam-rec-mirror/CAM_REC-Mirror
-Icon=/opt/cam-rec-mirror/cam-rec-mirror.svg
-Terminal=true
-Type=Application
-Categories=AudioVideo;Video;Network;
-StartupNotify=true
+ Combined Android phone controls, file browser, desktop recording, and phone
+ mirror receiver application.
 EOF
 
 cat > "$PACKAGE_ROOT/usr/share/applications/cam-rec.desktop" <<'EOF'
 [Desktop Entry]
-Name=AL-LINK Screen Recorder
-Comment=Record the Linux desktop and optionally show a camera
-Exec=/usr/bin/record-toggle start
-Icon=media-record
+Name=AL-LINK
+Comment=Mirror and control your phone, browse files, and record your desktop
+Exec=/usr/bin/python3 /usr/lib/cam-rec/rec-controls.py
+Icon=/opt/cam-rec-mirror/cam-rec-mirror.svg
 Terminal=false
 Type=Application
-Categories=AudioVideo;Recorder;
-EOF
-
-cat > "$PACKAGE_ROOT/usr/share/applications/cam-rec-phone-files.desktop" <<'EOF'
-[Desktop Entry]
-Name=AL-LINK Phone Files
-Comment=Browse and transfer files on a connected Android phone
-Exec=/usr/bin/adb-cam files
-Icon=system-file-manager
-Terminal=false
-Type=Application
-Categories=Utility;FileManager;
+Categories=AudioVideo;Utility;
+StartupNotify=true
 EOF
 
 install -m 755 "$ROOT_DIR/packaging/cam-rec-mirror-postinst" \
@@ -126,9 +104,9 @@ Pause/resume with Ctrl+Shift+P and stop with Ctrl+Shift+S.
 If the XFCE shortcut could not be configured during installation, run:
   cam-rec-setup-shortcut
 
-Launch AL-LINK Phone Mirror from the applications menu. It prints the
-computer address, port, and saved pairing PIN. Enter these in the Android
-companion app and approve Android screen sharing.
+Launch AL-LINK from the applications menu. Use its Phone Mirror receiver
+button to start the receiver; the pairing QR and connection details appear in
+a terminal. Approve Android screen sharing in the companion app when prompted.
 
 For phone-camera streaming without ADB, grant Camera permission and enable
 desktop camera requests in the Android app before connecting in standby.
@@ -137,7 +115,8 @@ persistent stop notification while the camera is streaming.
 
 For phone file browsing and transfers, first choose a shared-storage folder in
 the Android AL-LINK app, then connect the phone in standby. Launch
-**AL-LINK Phone Files** or run `adb-cam files`. Allow inbound TCP ports 28745
+the **Files & capture** tab in AL-LINK or run `adb-cam files`. Allow inbound
+TCP ports 28745
 and 28747 through the computer firewall. Android's folder picker grants access
 only to the selected shared folder; private app data and protected system files
 are not accessible.

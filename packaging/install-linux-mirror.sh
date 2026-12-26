@@ -14,9 +14,17 @@ fi
 install -d "$INSTALL_DIR" "$APPLICATIONS_DIR"
 cp -a "$APP_SOURCE/." "$INSTALL_DIR/"
 install -m 644 "$SCRIPT_DIR/cam-rec-mirror.svg" "$INSTALL_DIR/cam-rec-mirror.svg"
-cat > "$APPLICATIONS_DIR/cam-rec-mirror.desktop" <<EOF
+DESKTOP_FILE="$APPLICATIONS_DIR/cam-rec.desktop"
+LEGACY_DESKTOP="$APPLICATIONS_DIR/cam-rec-mirror.desktop"
+if [[ -f "$LEGACY_DESKTOP" ]] \
+        && grep -Fq 'Exec="' "$LEGACY_DESKTOP" \
+        && grep -Fq '/CAM_REC-Mirror"' "$LEGACY_DESKTOP"; then
+    rm -- "$LEGACY_DESKTOP"
+fi
+if [[ ! -e "$DESKTOP_FILE" ]]; then
+    cat > "$DESKTOP_FILE" <<EOF
 [Desktop Entry]
-Name=AL-LINK Phone Mirror
+Name=AL-LINK
 Comment=Mirror and control an Android phone
 Exec="$INSTALL_DIR/CAM_REC-Mirror"
 Icon=$INSTALL_DIR/cam-rec-mirror.svg
@@ -25,7 +33,8 @@ Type=Application
 Categories=AudioVideo;Video;Network;
 StartupNotify=true
 EOF
-chmod 755 "$APPLICATIONS_DIR/cam-rec-mirror.desktop"
+    chmod 755 "$DESKTOP_FILE"
+fi
 
 printf 'Installed AL-LINK Phone Mirror for this user.\n'
 printf 'Launch it from the applications menu or run:\n  "%s/CAM_REC-Mirror"\n' "$INSTALL_DIR"

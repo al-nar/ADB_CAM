@@ -65,7 +65,8 @@ running during the session.
 
 On Linux, to browse and transfer shared phone files without ADB, tap **Choose
 shared files folder** in the Android app and select a folder, then connect in
-standby. Open **AL-LINK Phone Files** or run `adb-cam files`. The file browser
+standby. Open **AL-LINK** and use its **Files & capture** tab, or run
+`adb-cam files`. The file browser
 supports listing, download/upload, rename, delete, new folders, copy, and move.
 Allow inbound TCP ports `28745` and `28747` from the phone; port `28747` is used
 for file data. Android grants access only to the selected folder and its
@@ -545,23 +546,24 @@ On Debian/Ubuntu, install the Linux desktop suite `.deb`:
 sudo apt install ./cam-rec-mirror_1.1.28_amd64.deb
 ```
 
-This package includes both the Linux screen recorder and the phone mirror.
+This package includes one **AL-LINK** applications-menu icon for the combined
+phone controls, file browser, recorder, and mirror receiver tools.
 On XFCE, installation configures `Ctrl+Shift+R` to start recording when
 installed from an XFCE terminal. If the shortcut could not be configured
 during installation, open an XFCE terminal and run
 `cam-rec-setup-shortcut`. You can always start recording with
-`record-toggle start`. Open **AL-LINK Phone Mirror** from the applications
-menu to mirror the phone. The package does not install Tailscale or install
-the companion app onto a connected phone.
+`record-toggle start`. Open **AL-LINK** from the applications menu; use
+**Open Phone Mirror receiver** to start the receiver and show its pairing QR.
+The package does not install Tailscale or install the companion app onto a
+connected phone.
 
-On Windows, run `AL-LINK-Windows-Setup-x64.exe` and use the Start menu
-shortcuts for **AL-LINK Screen Recorder**, **AL-LINK Phone Mirror**, and
-**AL-LINK Phone Controls**. The installer includes FFmpeg with `gdigrab` and
+On Windows, run `AL-LINK-Windows-Setup-x64.exe` and open the single **AL-LINK**
+Start menu/desktop icon. Its home window opens the phone mirror, phone tools,
+and desktop recorder. The installer includes FFmpeg with `gdigrab` and
 `libx264` support for PC screen capture, camera capture, and MP4 recording.
-Open a new PowerShell window and run `camrec mirror` to start the receiver, or
-`camrec controls` to open the ADB tools. The installer includes ADB and
-scrcpy; authorize the phone before using ADB-based actions. The **AL-LINK Phone
-Mirror** window displays a setup QR code. In AL-LINK on Android, choose
+The installer includes ADB and scrcpy; authorize the phone before using
+ADB-based actions. The **Phone Mirror** window displays a setup QR code. In
+AL-LINK on Android, choose
 **Scan QR** to connect using the selected PC address and automatically save
 both phone-pairing and secure PC-remote details. Use the address selector in
 the receiver window if the phone is on a different network interface. The QR
@@ -583,9 +585,8 @@ the PC and phone are back on the hotspot, it reconnects without pairing again.
 Windows may require the hotspot to be enabled again after a reboot. If the
 address changes, refresh the receiver address and update the saved PC in AL-LINK.
 
-The installer offers to start **AL-LINK Phone Mirror** minimized whenever your
-Windows account signs in. It remains running while minimized, with its window
-available from the taskbar. This is a per-user startup option; Windows must
+The installer can start the **Phone Mirror receiver** minimized whenever your
+Windows account signs in. This is a per-user startup option; Windows must
 first sign in, and closing the mirror window stops the receiver. It does not
 run before sign-in as a Windows service.
 
@@ -608,8 +609,8 @@ guarantee of source confidentiality; use a private repository and share only
 with trusted testers.
 
 To uninstall on Windows, open **Settings > Apps > Installed apps**, select
-**AL-LINK Desktop Suite**, and choose **Uninstall**. This does not delete
-recordings or FFmpeg.
+**AL-LINK**, and choose **Uninstall**. This does not delete recordings or
+FFmpeg.
 
 For WSL, install a Linux distribution with WSLg, then inside that distribution
 install the Linux dependencies and this repository:

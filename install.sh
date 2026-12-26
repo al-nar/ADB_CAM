@@ -116,50 +116,26 @@ install -d -m 755 "$APPLICATIONS_DIR"
 cat > "$APPLICATIONS_DIR/cam-rec.desktop" <<EOF
 [Desktop Entry]
 Name=AL-LINK
-Comment=Record the Linux desktop and optionally show a camera
-Exec=$BIN_DIR/record-toggle start
-Icon=media-record
+Comment=Mirror and control your phone, browse files, and record your desktop
+Exec=/usr/bin/python3 "$DATA_DIR/rec-controls.py"
+Icon=$DATA_DIR/cam-rec-mirror.svg
 Terminal=false
 Type=Application
-Categories=AudioVideo;Recorder;
-Actions=start;pause;stop;rotate;layout;controls;
-
-[Desktop Action start]
-Name=Start Recording
-Exec=$BIN_DIR/record-toggle start
-
-[Desktop Action pause]
-Name=Pause or Resume
-Exec=$BIN_DIR/record-toggle pause
-
-[Desktop Action stop]
-Name=Stop Recording
-Exec=$BIN_DIR/record-toggle stop
-
-[Desktop Action rotate]
-Name=Rotate Camera
-Exec=$BIN_DIR/record-toggle rotate
-
-[Desktop Action layout]
-Name=Switch Camera Layout
-Exec=$BIN_DIR/record-toggle layout
-
-[Desktop Action controls]
-Name=Show Controls
-Exec=$DATA_DIR/rec-controls.py
+Categories=AudioVideo;Utility;
 EOF
 chmod 755 "$APPLICATIONS_DIR/cam-rec.desktop"
-cat > "$APPLICATIONS_DIR/cam-rec-phone-files.desktop" <<EOF
-[Desktop Entry]
-Name=AL-LINK Phone Files
-Comment=Browse and transfer files on a connected Android phone
-Exec=$BIN_DIR/adb-cam files
-Icon=system-file-manager
-Terminal=false
-Type=Application
-Categories=Utility;FileManager;
-EOF
-chmod 755 "$APPLICATIONS_DIR/cam-rec-phone-files.desktop"
+if [[ -f "$APPLICATIONS_DIR/cam-rec-phone-files.desktop" ]] \
+        && grep -Fqx "Exec=$BIN_DIR/adb-cam files" \
+            "$APPLICATIONS_DIR/cam-rec-phone-files.desktop"; then
+    rm -- "$APPLICATIONS_DIR/cam-rec-phone-files.desktop"
+fi
+if [[ -f "$APPLICATIONS_DIR/cam-rec-mirror.desktop" ]] \
+        && grep -Fq 'Exec="' \
+            "$APPLICATIONS_DIR/cam-rec-mirror.desktop" \
+        && grep -Fq '/CAM_REC-Mirror"' \
+            "$APPLICATIONS_DIR/cam-rec-mirror.desktop"; then
+    rm -- "$APPLICATIONS_DIR/cam-rec-mirror.desktop"
+fi
 
 if command -v xfconf-query >/dev/null 2>&1; then
     key="<Primary><Shift>R"

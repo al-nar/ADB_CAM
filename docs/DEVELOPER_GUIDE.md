@@ -99,6 +99,7 @@ flowchart LR
 | Phone navigation and typing | Converts viewer input into accessibility actions on the phone | `PhoneControlService.java` |
 | Startup-login service | Optional restricted privileged service for the LightDM greeter | `pc_login_service.py` |
 | Linux recording UI and worker | Coordinates camera/audio/layout choices and launches FFmpeg capture | `record-toggle.sh`, `rec-*.py`, `circle-cam.py` |
+| Unified desktop launcher | One AL-LINK app icon opens phone tools/recording controls; it also opens the phone receiver | `rec-controls.py`, `record-toggle-win.py`, desktop package manifests |
 | Windows recording | Starts and controls its own worker over a local token-authenticated socket | `record-toggle-win.py` |
 
 `MainActivity` currently owns most Android tab layout and interaction wiring.
@@ -434,6 +435,7 @@ phone-audio.py                    authenticated phone PCM -> recorder FIFO
 record-toggle.sh                  Linux X11/FFmpeg recording workflow
 rec-*.py                           Linux recorder UI/helpers
 circle-cam.py                     Linux camera overlay renderer
+cam-rec-mirror.svg                unified desktop and mirror-window icon
 record-toggle-win.py              Windows recorder controller/worker
 windows-phone-mirror.py           Windows phone mirror implementation
 windows_pc_remote.py              Windows pinned-TLS PC remote API
@@ -504,8 +506,16 @@ adb-cam mirror
 ```
 
 The source installer places commands under `~/.local/bin` and receiver files
-under `~/.local/share/cam-rec`. The receiver prints reachable addresses,
+under `~/.local/share/cam-rec`. It installs one **AL-LINK** desktop launcher
+for the phone control panel, file tools, recorder, and mirror receiver. The
+receiver prints reachable addresses,
 ports, and pairing information at startup; keep that output private.
+
+The Windows installer also exposes one **AL-LINK** desktop/Start menu shortcut
+to the recorder home window, which has buttons for Phone Mirror and Phone
+tools. Keep the receiver's optional sign-in startup shortcut separate from the
+visible app launcher; it starts the listener minimized and should not create a
+second user-facing app icon.
 
 ### Focused tests
 

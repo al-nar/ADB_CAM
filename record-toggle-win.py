@@ -140,7 +140,7 @@ def gui():
     from ui_branding import add_brand_watermark
 
     root = tk.Tk()
-    root.title("AL-LINK · Screen Recorder")
+    root.title("AL-LINK")
     root.geometry("540x560")
     root.minsize(480, 450)
     root.configure(background="#0b1118")
@@ -169,9 +169,10 @@ def gui():
 
     outer = ttk.Frame(root, padding=(28, 24))
     outer.pack(fill="both", expand=True)
-    ttk.Label(outer, text="AL-LINK   /   WINDOWS", style="Eyebrow.TLabel").pack(anchor="w")
-    ttk.Label(outer, text="Screen Recorder", style="Title.TLabel").pack(anchor="w", pady=(5, 5))
-    ttk.Label(outer, text="Capture your desktop. Pause anytime; save when you stop.",
+    ttk.Label(outer, text="AL-LINK   /   WINDOWS DESKTOP SUITE",
+              style="Eyebrow.TLabel").pack(anchor="w")
+    ttk.Label(outer, text="AL-LINK", style="Title.TLabel").pack(anchor="w", pady=(5, 5))
+    ttk.Label(outer, text="Mirror your phone, manage its tools, or record your desktop.",
               style="Muted.TLabel", wraplength=460).pack(anchor="w")
     feature_row = ttk.Frame(outer)
     feature_row.pack(fill="x", pady=(16, 0))

@@ -173,7 +173,7 @@ class ControlPanel:
         self.app_metadata_cache = {}
         self.screen_preview_bounds = (0, 0, 240, 400)
         self.screen_preview_image = None
-        root.title("AL-LINK Phone Controls" if WINDOWS else "AL-LINK controls")
+        root.title("AL-LINK")
         root.resizable(True, True)
 
         shell = tk.Frame(root)
@@ -202,7 +202,7 @@ class ControlPanel:
 
         tk.Label(
             self.content,
-            text="AL-LINK Phone Controls" if WINDOWS else "AL-LINK controls",
+            text="AL-LINK",
             font=("Sans", 16, "bold"),
         ).pack(
             anchor="w", padx=16, pady=(14, 2)
@@ -216,6 +216,21 @@ class ControlPanel:
             ),
             fg="#555555",
         ).pack(anchor="w", padx=16, pady=(0, 10))
+
+        if not WINDOWS:
+            receiver_row = tk.Frame(self.content)
+            receiver_row.pack(fill="x", padx=16, pady=(0, 12))
+            tk.Button(
+                receiver_row,
+                text="Open Phone Mirror receiver",
+                command=self.launch_phone_receiver,
+            ).pack(side="left")
+            tk.Label(
+                receiver_row,
+                text="Starts the receiver and shows its pairing QR in a terminal.",
+                fg="#555555",
+                anchor="w",
+            ).pack(side="left", padx=8)
 
         self.actions = {}
         for label, command, description, shortcut in (() if WINDOWS else ROWS):
@@ -857,6 +872,49 @@ class ControlPanel:
                 parent=self.root,
             )
         self.root.after(250, self.refresh)
+
+    def launch_phone_receiver(self):
+        receiver = APP_DIRECTORY / "phone-mirror.py"
+        if not receiver.is_file():
+            messagebox.showerror(
+                "AL-LINK",
+                f"Phone Mirror receiver was not found:\n{receiver}",
+                parent=self.root,
+            )
+            return
+        terminal = next(
+            (
+                path for name in (
+                    "x-terminal-emulator", "gnome-terminal",
+                    "xfce4-terminal", "konsole", "xterm",
+                )
+                if (path := shutil.which(name))
+            ),
+            None,
+        )
+        if terminal is None:
+            messagebox.showerror(
+                "AL-LINK",
+                "No terminal emulator was found. Run `adb-cam mirror` from a terminal.",
+                parent=self.root,
+            )
+            return
+        terminal_name = Path(terminal).name
+        receiver_command = [sys.executable, str(receiver)]
+        if terminal_name == "gnome-terminal":
+            command = [terminal, "--", *receiver_command]
+        elif terminal_name == "xfce4-terminal":
+            command = [terminal, "--command", shlex.join(receiver_command)]
+        else:
+            command = [terminal, "-e", *receiver_command]
+        try:
+            launch_detached(command, cwd=str(APP_DIRECTORY))
+        except OSError as error:
+            messagebox.showerror(
+                "AL-LINK",
+                f"Could not open Phone Mirror:\n{error}",
+                parent=self.root,
+            )
 
     def refresh_devices(self):
         if not ADB:

@@ -50,7 +50,10 @@ do
 done
 
 desktop_file="$APPLICATIONS_DIR/cam-rec.desktop"
-if [[ -f "$desktop_file" ]] && grep -Fqx "Exec=$BIN_DIR/record-toggle start" "$desktop_file"; then
+if [[ -f "$desktop_file" ]] \
+        && { grep -Fqx "Exec=$BIN_DIR/record-toggle start" "$desktop_file" \
+            || grep -Fqx "Exec=/usr/bin/python3 \"$DATA_DIR/rec-controls.py\"" \
+                "$desktop_file"; }; then
     rm -- "$desktop_file"
 elif [[ -e "$desktop_file" ]]; then
     printf 'Leaving modified desktop entry in place: %s\n' "$desktop_file" >&2
@@ -60,6 +63,14 @@ if [[ -f "$phone_files_desktop" ]] && grep -Fqx "Exec=$BIN_DIR/adb-cam files" "$
     rm -- "$phone_files_desktop"
 elif [[ -e "$phone_files_desktop" ]]; then
     printf 'Leaving modified desktop entry in place: %s\n' "$phone_files_desktop" >&2
+fi
+mirror_desktop="$APPLICATIONS_DIR/cam-rec-mirror.desktop"
+if [[ -f "$mirror_desktop" ]] \
+        && grep -Fq 'Exec="' "$mirror_desktop" \
+        && grep -Fq '/CAM_REC-Mirror"' "$mirror_desktop"; then
+    rm -- "$mirror_desktop"
+elif [[ -e "$mirror_desktop" ]]; then
+    printf 'Leaving modified desktop entry in place: %s\n' "$mirror_desktop" >&2
 fi
 
 for file in \
